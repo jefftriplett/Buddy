@@ -152,6 +152,10 @@ def fallback_session_key(path: Path) -> str:
     return short_key("cx", str(path))
 
 
+def is_fallback_session_key(path: Path, session_key: str) -> bool:
+    return session_key == fallback_session_key(path)
+
+
 def match_terminal_session_key(cwd: str, state: dict[str, Any]) -> str:
     if not cwd:
         return ""
@@ -186,6 +190,11 @@ def session_key_for_file(path: Path, cwd: str, state: dict[str, Any]) -> str:
     file_session_key = state.setdefault("file_session_key", {})
     existing = file_session_key.get(key)
     if isinstance(existing, str) and existing:
+        if is_fallback_session_key(path, existing):
+            upgraded = match_terminal_session_key(cwd, state)
+            if upgraded:
+                file_session_key[key] = upgraded
+                return upgraded
         return existing
 
     session_key = match_terminal_session_key(cwd, state) or fallback_session_key(path)

@@ -106,6 +106,10 @@ def fallback_session_key(agent: str, path: Path) -> str:
     return short_key(prefix, f"{agent}:{path}")
 
 
+def is_fallback_session_key(agent: str, path: Path, session_key: str) -> bool:
+    return session_key == fallback_session_key(agent, path)
+
+
 def match_terminal_session_key(agent: str, cwd: str, state: dict[str, Any]) -> str:
     if not cwd:
         return ""
@@ -140,6 +144,11 @@ def session_key_for_file(agent: str, path: Path, cwd: str, state: dict[str, Any]
     file_session_key = state.setdefault("file_session_key", {})
     existing = file_session_key.get(key)
     if isinstance(existing, str) and existing:
+        if is_fallback_session_key(agent, path, existing):
+            upgraded = match_terminal_session_key(agent, cwd, state)
+            if upgraded:
+                file_session_key[key] = upgraded
+                return upgraded
         return existing
 
     session_key = match_terminal_session_key(agent, cwd, state) or fallback_session_key(agent, path)

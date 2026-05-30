@@ -28,6 +28,9 @@ PROCESS_NAMES = {
     "Ghostty": "ghostty",
 }
 TERMINAL_SOURCES = {"ghostty", "shell"}
+PROVISIONAL_SESSION_KEY_PREFIXES = ("cl:", "pi:", "cx:")
+TERMINAL_CONTEXT_MATCH_WINDOW_SEC = 12 * 60 * 60
+TERMINAL_CONTEXT_START_GRACE_SEC = 10
 
 
 def log(message: str) -> None:
@@ -91,6 +94,10 @@ def focus_id_matches(entry: dict[str, Any], focus_id: str) -> bool:
     return bool(wanted and any(norm(value) == wanted for value in focus_ids(entry) if value))
 
 
+def entry_ts(entry: dict[str, Any]) -> float:
+    return float(entry.get("ts", 0) or 0)
+
+
 def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, Any]:
     history = [entry for entry in context.get("history", []) if isinstance(entry, dict)]
     fallback = context.get("last") if isinstance(context.get("last"), dict) else {}
@@ -112,11 +119,67 @@ def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, An
     return enrich_terminal_context(fallback, history) if fallback else event
 
 
+def with_terminal_context(entry: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    enriched = dict(entry)
+    enriched["source"] = candidate.get("source", entry.get("source", ""))
+    enriched["app"] = candidate.get("app") or "Ghostty"
+    enriched["tty"] = candidate.get("tty", "")
+    enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
+    enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
+    enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
+    return enriched
+
+
+def terminal_context_candidates(entry: dict[str, Any], history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    agent = norm(str(entry.get("agent", "")))
+    cwd = str(entry.get("cwd", ""))
+    branch = norm(str(entry.get("branch", "")))
+    ts = entry_ts(entry)
+    candidates = []
+
+    for candidate in history:
+        if str(candidate.get("source", "")) not in TERMINAL_SOURCES:
+            continue
+        if norm(str(candidate.get("agent", ""))) != agent:
+            continue
+        if str(candidate.get("cwd", "")) != cwd:
+            continue
+        candidate_branch = norm(str(candidate.get("branch", "")))
+        if branch and candidate_branch and candidate_branch != branch:
+            continue
+        candidate_ts = entry_ts(candidate)
+        if ts and abs(ts - candidate_ts) > TERMINAL_CONTEXT_MATCH_WINDOW_SEC:
+            continue
+        candidates.append(candidate)
+
+    return candidates
+
+
+def first_session_ts(history: list[dict[str, Any]], session_key: str) -> float:
+    timestamps = [entry_ts(entry) for entry in history if focus_id_matches(entry, session_key) and entry_ts(entry)]
+    return min(timestamps) if timestamps else 0
+
+
+def unique_terminal_context(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    identities = {
+        (
+            str(candidate.get("ghostty_window_id", "")),
+            str(candidate.get("ghostty_tab_id", "")),
+            str(candidate.get("ghostty_terminal_id", "")),
+            str(candidate.get("tty", "")),
+        )
+        for candidate in candidates
+    }
+    identities = {identity for identity in identities if any(identity)}
+    if len(identities) == 1:
+        return candidates[-1]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def enrich_terminal_context(entry: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, Any]:
     source = str(entry.get("source", ""))
     agent = norm(str(entry.get("agent", "")))
     cwd = str(entry.get("cwd", ""))
-    ts = float(entry.get("ts", 0) or 0)
 
     if source in TERMINAL_SOURCES or not agent or not cwd:
         return entry
@@ -128,33 +191,27 @@ def enrich_terminal_context(entry: dict[str, Any], history: list[dict[str, Any]]
                 continue
             if not focus_id_matches(candidate, session_key):
                 continue
-            enriched = dict(entry)
-            enriched["source"] = candidate.get("source", source)
-            enriched["app"] = candidate.get("app") or "Ghostty"
-            enriched["tty"] = candidate.get("tty", "")
-            enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
-            enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
-            enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
-            return enriched
+            return with_terminal_context(entry, candidate)
 
-    for candidate in reversed(history):
-        if str(candidate.get("source", "")) not in TERMINAL_SOURCES:
-            continue
-        if norm(str(candidate.get("agent", ""))) != agent:
-            continue
-        if str(candidate.get("cwd", "")) != cwd:
-            continue
-        candidate_ts = float(candidate.get("ts", 0) or 0)
-        if ts and abs(ts - candidate_ts) > 12 * 60 * 60:
-            continue
-        enriched = dict(entry)
-        enriched["source"] = candidate.get("source", source)
-        enriched["app"] = candidate.get("app") or "Ghostty"
-        enriched["tty"] = candidate.get("tty", "")
-        enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
-        enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
-        enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
-        return enriched
+    candidates = terminal_context_candidates(entry, history)
+    if session_key:
+        if session_key.startswith(PROVISIONAL_SESSION_KEY_PREFIXES):
+            started = first_session_ts(history, session_key) or entry_ts(entry)
+            earlier = [
+                candidate
+                for candidate in candidates
+                if entry_ts(candidate) <= started + TERMINAL_CONTEXT_START_GRACE_SEC
+            ]
+            if earlier:
+                return with_terminal_context(entry, earlier[-1])
+
+        unique_candidate = unique_terminal_context(candidates)
+        if unique_candidate:
+            return with_terminal_context(entry, unique_candidate)
+        return entry
+
+    if candidates:
+        return with_terminal_context(entry, candidates[-1])
 
     return entry
 
