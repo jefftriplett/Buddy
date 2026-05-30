@@ -78,9 +78,22 @@ When Buddy is showing `DONE`, tap the display to activate the matching Mac app:
 
 - Codex Desktop turns activate `Codex`.
 - Ghostty-launched `codex`, `claude`, and `pi` sessions activate `Ghostty`.
-- The terminal wrapper sets the Ghostty window title to `Buddy AGENT Project branch` while an agent is running, so the bridge can raise the matching window/tab when macOS Accessibility allows it.
+- The terminal wrapper records the active Ghostty window/tab/terminal ids when an agent starts, so the bridge can select the exact tab on completion. It also keeps the Ghostty title useful as a fallback.
 
-macOS can activate apps without extra permission. Raising an exact Ghostty/Codex window through System Events needs Accessibility permission for `/usr/bin/osascript` in System Settings -> Privacy & Security -> Accessibility.
+Buddy keeps the last 25 `DONE` messages on the device. Everything above the bottom control strip opens the completion currently shown. The bottom strip is a tall two-zone target for finger-friendly navigation: left half is `<`, right half is `>`. Horizontal swipes only count when they start in that bottom strip. The `1/25` style marker and bottom progress rail show where you are.
+
+The display uses provider-themed palettes and static firmware-drawn marks:
+
+- `codex`, `openai`, or `gpt`: OpenAI-inspired light neutral surface, monochrome Blossom-like geometry, and green action accents.
+- `claude` or `anthropic`: Anthropic/Claude-style warm ivory, near-black, and terracotta.
+- `pi` or `raspberry`: Pi terminal-style dark surface, cyan accents, and the block mark from the Pi press kit.
+- Anything else: Buddy cyan on dark.
+
+The `OPENING MAC` banner after a tap is a short toast; it returns to the selected `DONE` message automatically.
+
+Buddy is quiet by default. Send `unmute` manually if you want sounds for a debugging session.
+
+macOS can activate apps without extra permission. Ghostty tab selection uses Ghostty's scripting API. Raising an exact Codex window through System Events still needs Accessibility permission for `/usr/bin/osascript` in System Settings -> Privacy & Security -> Accessibility.
 
 Ghostty shells source `~/.config/buddy/agent-hooks.zsh`. The hook wraps:
 

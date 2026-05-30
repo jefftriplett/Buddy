@@ -98,6 +98,10 @@ def record_context(
     cwd: str,
     project: str,
     branch: str,
+    event_id: str,
+    ghostty_window_id: str,
+    ghostty_tab_id: str,
+    ghostty_terminal_id: str,
     source: str,
     app: str,
     tty: str,
@@ -109,6 +113,10 @@ def record_context(
         "cwd": cwd,
         "project": project,
         "branch": branch,
+        "event_id": event_id,
+        "ghostty_window_id": ghostty_window_id,
+        "ghostty_tab_id": ghostty_tab_id,
+        "ghostty_terminal_id": ghostty_terminal_id,
         "source": source,
         "app": app,
         "tty": tty,
@@ -137,6 +145,10 @@ def send_line(status: str, payload: str, args: argparse.Namespace) -> str:
     return f"sent to {port}: {line}"
 
 
+def make_event_id() -> str:
+    return f"{int(time.time() * 1000):x}-{os.getpid():x}"
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("status", choices=STATUSES)
@@ -148,6 +160,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--source", default=os.environ.get("BUDDY_SOURCE", ""), help="Where the notification came from.")
     parser.add_argument("--app", default=os.environ.get("BUDDY_APP", ""), help="Preferred Mac app to focus.")
     parser.add_argument("--tty", default=os.environ.get("BUDDY_TTY", ""), help="TTY/window hint for terminal agents.")
+    parser.add_argument("--ghostty-window-id", default=os.environ.get("BUDDY_GHOSTTY_WINDOW_ID", ""))
+    parser.add_argument("--ghostty-tab-id", default=os.environ.get("BUDDY_GHOSTTY_TAB_ID", ""))
+    parser.add_argument("--ghostty-terminal-id", default=os.environ.get("BUDDY_GHOSTTY_TERMINAL_ID", ""))
     parser.add_argument("--context-state", type=Path, default=DEFAULT_CONTEXT_STATE)
     parser.add_argument("--no-record", action="store_true", help="Do not update the Buddy focus context state.")
     parser.add_argument("--port", help="Serial port. Defaults to BUDDY_PORT or auto-detect.")
@@ -168,7 +183,10 @@ def main(argv: list[str]) -> int:
         agent = clean_part(args.agent_opt or args.agent_pos or os.environ.get("BUDDY_AGENT", "agent"))
         project = clean_part(args.project or project_for(cwd))
         branch = clean_part(args.branch or branch_for(cwd))
+        event_id = make_event_id() if args.status == "done" else ""
         payload = f"{agent}|{project}|{branch}"
+        if event_id:
+            payload = f"{payload}|{event_id}"
 
     if args.dry_run:
         print(args.status if not payload else f"{args.status} {payload}")
@@ -192,6 +210,10 @@ def main(argv: list[str]) -> int:
             cwd=str(cwd),
             project=project,
             branch=branch,
+            event_id=event_id,
+            ghostty_window_id=clean_part(args.ghostty_window_id),
+            ghostty_tab_id=clean_part(args.ghostty_tab_id),
+            ghostty_terminal_id=clean_part(args.ghostty_terminal_id),
             source=clean_part(args.source or "manual").lower(),
             app=args.app,
             tty=args.tty,

@@ -52,11 +52,11 @@ def parse_focus(line: str) -> dict[str, str] | None:
         return None
 
     payload = line[len("focus ") :].strip()
-    parts = payload.split("|", 3)
+    parts = payload.split("|", 4)
     if len(parts) < 2:
         return None
 
-    while len(parts) < 4:
+    while len(parts) < 5:
         parts.append("")
 
     return {
@@ -64,6 +64,7 @@ def parse_focus(line: str) -> dict[str, str] | None:
         "agent": parts[1],
         "project": parts[2],
         "branch": parts[3],
+        "event_id": parts[4],
     }
 
 
@@ -80,6 +81,12 @@ def entry_matches(entry: dict[str, Any], event: dict[str, str]) -> bool:
 def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, Any]:
     history = [entry for entry in context.get("history", []) if isinstance(entry, dict)]
     fallback = context.get("last") if isinstance(context.get("last"), dict) else {}
+    event_id = event.get("event_id", "")
+
+    if event_id:
+        for entry in reversed(history):
+            if str(entry.get("event_id", "")) == event_id:
+                return enrich_terminal_context(entry, history)
 
     for entry in reversed(history):
         if entry_matches(entry, event) and entry.get("status") == event["status"]:
@@ -115,6 +122,9 @@ def enrich_terminal_context(entry: dict[str, Any], history: list[dict[str, Any]]
         enriched["source"] = candidate.get("source", source)
         enriched["app"] = candidate.get("app") or "Ghostty"
         enriched["tty"] = candidate.get("tty", "")
+        enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
+        enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
+        enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
         return enriched
 
     return entry
@@ -135,14 +145,23 @@ def target_app(entry: dict[str, Any]) -> str:
 
 
 def run_osascript(script: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["osascript", "-e", script, *args],
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=5,
-    )
+    command = ["osascript", "-e", script, *args]
+    try:
+        return subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            command,
+            124,
+            stdout=exc.stdout or "",
+            stderr=f"osascript timed out after {exc.timeout}s",
+        )
 
 
 def activate_app(app: str) -> bool:
@@ -160,7 +179,146 @@ def activate_app(app: str) -> bool:
     return True
 
 
+def select_ghostty_tab(entry: dict[str, Any]) -> bool:
+    window_id = str(entry.get("ghostty_window_id", ""))
+    tab_id = str(entry.get("ghostty_tab_id", ""))
+    terminal_id = str(entry.get("ghostty_terminal_id", ""))
+    cwd = str(entry.get("cwd", ""))
+    cwd_name = Path(cwd).name
+    project = str(entry.get("project", ""))
+    branch = str(entry.get("branch", ""))
+    agent = str(entry.get("agent", ""))
+
+    script = r'''
+on hasNeedle(haystack, needle)
+  if needle is "" then return false
+  ignoring case
+    return (haystack as text) contains (needle as text)
+  end ignoring
+end hasNeedle
+
+on titleMatches(titleText, projectNeedle, cwdNeedle, agentNeedle, branchNeedle)
+  set hasProject to false
+  if projectNeedle is not "" and my hasNeedle(titleText, projectNeedle) then set hasProject to true
+  if cwdNeedle is not "" and my hasNeedle(titleText, cwdNeedle) then set hasProject to true
+  if hasProject is false then return false
+
+  if agentNeedle is not "" and my hasNeedle(titleText, agentNeedle) then return true
+  if branchNeedle is not "" and my hasNeedle(titleText, branchNeedle) then return true
+  return true
+end titleMatches
+
+on run argv
+  set wantedWindow to item 1 of argv
+  set wantedTab to item 2 of argv
+  set wantedTerminal to item 3 of argv
+  set wantedCwd to item 4 of argv
+  set projectNeedle to item 5 of argv
+  set branchNeedle to item 6 of argv
+  set agentNeedle to item 7 of argv
+  set cwdNeedle to item 8 of argv
+
+  tell application id "com.mitchellh.ghostty"
+    activate
+
+    if wantedTab is not "" then
+      repeat with w in windows
+        if wantedWindow is "" or (id of w as text) is wantedWindow then
+          repeat with t in tabs of w
+            if (id of t as text) is wantedTab then
+              select tab t
+              try
+                focus focused terminal of t
+              end try
+              activate window w
+              return "selected tab-id " & (name of t as text)
+            end if
+          end repeat
+        end if
+      end repeat
+    end if
+
+    if wantedTerminal is not "" then
+      repeat with w in windows
+        if wantedWindow is "" or (id of w as text) is wantedWindow then
+          repeat with t in tabs of w
+            repeat with trm in terminals of t
+              if (id of trm as text) is wantedTerminal then
+                select tab t
+                try
+                  focus trm
+                end try
+                activate window w
+                return "selected terminal-id " & (name of t as text)
+              end if
+            end repeat
+          end repeat
+        end if
+      end repeat
+    end if
+
+    repeat with w in windows
+      set windowOk to wantedWindow is ""
+      if windowOk is false and (id of w as text) is wantedWindow then set windowOk to true
+      if windowOk then
+        repeat with t in tabs of w
+          set titleText to name of t as text
+          repeat with trm in terminals of t
+            set titleText to titleText & " " & (name of trm as text)
+          end repeat
+          if my titleMatches(titleText, projectNeedle, cwdNeedle, agentNeedle, branchNeedle) then
+            select tab t
+            try
+              focus focused terminal of t
+            end try
+            activate window w
+            return "selected title " & (name of t as text)
+          end if
+        end repeat
+      end if
+    end repeat
+
+    if wantedCwd is not "" then
+      repeat with w in windows
+        set windowOk to wantedWindow is ""
+        if windowOk is false and (id of w as text) is wantedWindow then set windowOk to true
+        if windowOk then
+          repeat with t in tabs of w
+            repeat with trm in terminals of t
+              if (working directory of trm as text) is wantedCwd then
+                select tab t
+                try
+                  focus trm
+                end try
+                activate window w
+                return "selected cwd " & (name of t as text)
+              end if
+            end repeat
+          end repeat
+        end if
+      end repeat
+    end if
+  end tell
+
+  return "not found"
+end run
+'''
+
+    result = run_osascript(script, window_id, tab_id, terminal_id, cwd, project, branch, agent, cwd_name)
+    if result.returncode != 0:
+        log(f"ghostty tab select failed: {result.stderr.strip()}")
+        return False
+
+    output = result.stdout.strip()
+    if output:
+        log(output)
+    return output.startswith("selected")
+
+
 def raise_matching_window(app: str, entry: dict[str, Any]) -> bool:
+    if app == "Ghostty" and select_ghostty_tab(entry):
+        return True
+
     process_name = PROCESS_NAMES.get(app, app)
     project = str(entry.get("project", ""))
     branch = str(entry.get("branch", ""))

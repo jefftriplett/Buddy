@@ -43,6 +43,44 @@ def current_tty() -> str:
         return ""
 
 
+def ghostty_identity(source: str) -> dict[str, str]:
+    if source != "ghostty":
+        return {}
+
+    script = r'''
+tell application id "com.mitchellh.ghostty"
+  set w to front window
+  set t to selected tab of w
+  set trm to focused terminal of t
+  return (id of w as text) & linefeed & (id of t as text) & linefeed & (id of trm as text)
+end tell
+'''
+    try:
+        result = subprocess.run(
+            ("osascript", "-e", script),
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+
+    if result.returncode != 0:
+        return {}
+
+    parts = result.stdout.splitlines()
+    if len(parts) < 3:
+        return {}
+
+    return {
+        "window_id": parts[0].strip(),
+        "tab_id": parts[1].strip(),
+        "terminal_id": parts[2].strip(),
+    }
+
+
 def set_terminal_title(agent: str, cwd: str) -> None:
     if not sys.stdout.isatty() or os.environ.get("BUDDY_NO_TITLE"):
         return
@@ -68,6 +106,7 @@ def notify(status: str, agent: str, cwd: str) -> None:
 
     source = detect_source()
     tty = current_tty()
+    identity = ghostty_identity(source)
     env = os.environ.copy()
     env.setdefault("BUDDY_SOURCE", source)
     env.setdefault("BUDDY_TTY", tty)
@@ -88,6 +127,12 @@ def notify(status: str, agent: str, cwd: str) -> None:
                 source,
                 "--tty",
                 tty,
+                "--ghostty-window-id",
+                identity.get("window_id", ""),
+                "--ghostty-tab-id",
+                identity.get("tab_id", ""),
+                "--ghostty-terminal-id",
+                identity.get("terminal_id", ""),
                 "--quiet",
             ),
             check=False,
