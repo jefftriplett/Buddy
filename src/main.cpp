@@ -228,10 +228,10 @@ static Palette providerPalette(const String &provider) {
   }
   if (isPiProvider(provider)) {
     return {
-        RGB565(14, 20, 32),
-        RGB565(232, 244, 255),
+        RGB565(6, 12, 30),
+        RGB565(245, 248, 255),
         RGB565(58, 174, 247),
-        RGB565(24, 36, 56),
+        RGB565(14, 22, 44),
         RGB565(110, 146, 188),
     };
   }
@@ -350,7 +350,8 @@ static void drawClaudeLogo(int cx, int cy, int /*r*/, const Palette &palette) {
 }
 
 static void drawPiLogo(int cx, int cy, int /*r*/, const Palette &palette) {
-  drawSvgBitmap(cx, cy, RASPBERRYPI_W, RASPBERRYPI_H, RASPBERRYPI_BITMAP, palette.accent);
+  // pi.dev mark always renders in white on its dark blue surface
+  drawSvgBitmap(cx, cy, PI_W, PI_H, PI_BITMAP, palette.fg);
 }
 
 static void drawBuddyLogo(int cx, int cy, int r, const Palette &palette) {
@@ -379,9 +380,8 @@ static void drawProviderLogo(const String &provider, int cx, int cy, int r, cons
   }
 }
 
-static void drawStatusBands(const Palette &palette) {
-  // Single hairline accent across the top — no overlapping marker bars
-  gfx->fillRect(0, 0, LCD_WIDTH, 2, palette.accent);
+static void drawStatusBands(const Palette &) {
+  // Intentionally blank — top accent line removed for a cleaner look
 }
 
 static void drawMetaPanel(const String &project, const String &branch, const String &newState, const Palette &palette) {
@@ -420,31 +420,15 @@ static void drawDoneControls(const Palette &palette) {
   const int top = DONE_NAV_TOP;
   const int height = LCD_HEIGHT - top;
 
-  // Blends with the main background; just a hairline separator on top
+  // Blank background — no top hairline, no progress bar
   gfx->fillRect(0, top, LCD_WIDTH, height, palette.bg);
-  gfx->drawLine(0, top, LCD_WIDTH, top, palette.panel);
 
-  // Sleek progress bar — thin, with an accent segment marking the current entry
-  const int barY = top + 8;
-  const int barH = 2;
-  const int barX = 20;
-  const int barW = LCD_WIDTH - 40;
-  gfx->fillRect(barX, barY, barW, barH, palette.panel);
-
-  int segW = max(10, barW / max(1, doneCount));
-  int travel = max(0, barW - segW);
-  int segX = doneCount <= 1 ? barX : barX + (travel * historyOffset) / (doneCount - 1);
-  gfx->fillRect(segX, barY - 1, segW, barH + 2, palette.accent);
-
-  // Custom chevrons centered in remaining space, brighter when nav direction is possible
-  const int chevronY = top + 34;
-  bool canOlder = doneCount > 1 && historyOffset < doneCount - 1;
-  bool canNewer = doneCount > 1 && historyOffset > 0;
-  drawChevron(60, chevronY, 12, -1, canOlder ? palette.accent : palette.panel);
-  drawChevron(LCD_WIDTH - 60, chevronY, 12, +1, canNewer ? palette.accent : palette.panel);
-
-  // Hairline vertical divider between the two tap zones
-  gfx->drawLine(DONE_NAV_MID, top + 18, DONE_NAV_MID, LCD_HEIGHT - 10, palette.panel);
+  // Chevrons centered in the strip; dim to panel when nav direction is unavailable
+  const int chevronY = top + height / 2;
+  bool canPrev = doneCount > 1 && historyOffset > 0;
+  bool canNext = doneCount > 1 && historyOffset < doneCount - 1;
+  drawChevron(60, chevronY, 12, -1, canPrev ? palette.accent : palette.panel);
+  drawChevron(LCD_WIDTH - 60, chevronY, 12, +1, canNext ? palette.accent : palette.panel);
 }
 
 static void chirp(const String &newState) {
@@ -478,9 +462,6 @@ static void render(const String &newState, const String &label, const String &pr
   openingToast = false;
   gfx->fillScreen(palette.bg);
   drawStatusBands(palette);
-
-  // Small state dot in the top-left — quick visual sign-of-life
-  gfx->fillCircle(14, 18, 3, palette.accent);
 
   // History counter sits subtly top-right; small + soft, not loud
   if (newState == "done" && doneCount > 0) {
@@ -601,9 +582,11 @@ static bool handleDoneTap(int16_t x, int16_t y) {
 
   if (isDoneNavZone(y)) {
     if (x < DONE_NAV_MID) {
-      return moveDoneHistory(1);
+      // Left "<" → previous entry (back toward 1/N, the newest)
+      return moveDoneHistory(-1);
     }
-    return moveDoneHistory(-1);
+    // Right ">" → next entry (advance 1 → 2 → 3, toward older)
+    return moveDoneHistory(1);
   }
 
   focusCurrentDone();

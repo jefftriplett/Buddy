@@ -49,7 +49,7 @@ def main(argv):
     assets = [
         ('OPENAI', 'openai.pbm'),
         ('CLAUDE', 'claude.pbm'),
-        ('RASPBERRYPI', 'raspberrypi.pbm'),
+        ('PI', 'pi.pbm'),
     ]
     root = Path(__file__).parent / 'logo_assets'
     chunks = []
