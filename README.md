@@ -1,11 +1,12 @@
 # Buddy ESP32 Signal
 
-This folder turns the attached Waveshare ESP32-S3-Touch-LCD-1.69 into a small USB-controlled signal for local agents and scripts.
+This folder turns the attached Waveshare ESP32-S3-Touch-LCD-1.69 into a small USB/BLE-controlled signal for local agents and scripts.
 
 ## Hardware Found
 
 - USB serial port: usually `/dev/cu.usbmodem101` or another `/dev/cu.usbmodem*`
 - Chip: ESP32-S3, native USB Serial/JTAG
+- Wireless transport: Bluetooth LE UART-style GATT service named `Buddy`
 - MAC: `dc:b4:d9:23:17:94`
 - Board app identified the hardware as `ESP32-S3-Touch-LCD-1.69`
 - Flash: 16 MB
@@ -22,7 +23,7 @@ backups/esp32s3-touch-lcd-1.69-factory-2026-05-29.bin
 
 ## Commands
 
-Once flashed, send status over USB serial:
+Once flashed, send status over USB serial, or over BLE when the BLE bridge is running:
 
 ```sh
 python3 tools/buddy_signal.py busy codex
@@ -42,21 +43,31 @@ python3 tools/buddy_notify.py approval --agent codex --cwd "$PWD"
 python3 tools/buddy_notify.py question --agent claude --cwd "$PWD"
 python3 tools/buddy_notify.py error --agent claude --cwd "$PWD"
 python3 tools/buddy_notify.py ping --agent pi --cwd "$PWD"
+python3 tools/buddy_notify.py busy --agent codex --cwd "$PWD" --title "Refactor auth middleware"
 ```
 
 That sends a structured payload:
 
 ```text
-done codex|ProjectFolder|branch-name|focus-key
+done codex|ProjectFolder|branch-name|focus-key|optional title
 ```
 
-The optional fourth field is a stable focus key. The automation scripts add it so multiple sessions in the same project and branch stay separate on Buddy and tap back to the right Mac session.
+The optional fourth field is a stable focus key. The optional fifth field is the title Buddy wraps in the main body of the B2 screen. The automation scripts add the focus key so multiple sessions in the same project and branch stay separate on Buddy and tap back to the right Mac session.
 
 Set a port explicitly if needed:
 
 ```sh
 BUDDY_PORT=/dev/cu.usbmodem101 python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
 ```
+
+Force BLE through the local bridge:
+
+```sh
+BUDDY_TRANSPORT=ble python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
+python3 tools/buddy_signal.py ping codex --transport ble
+```
+
+The default transport is `auto`: if the BLE bridge socket exists, the tools try BLE first; otherwise they use USB serial.
 
 ## Automation
 
@@ -77,6 +88,14 @@ Touch-to-focus is handled by a third LaunchAgent that listens for `focus ...` ev
 ```sh
 launchctl print gui/$(id -u)/com.tom.buddy.touch-bridge
 ```
+
+Wireless BLE mode uses `buddy_ble_bridge.py` instead. It keeps one persistent BLE connection to Buddy, exposes a local Unix socket for `buddy_notify.py`, and handles `focus ...` notifications from taps:
+
+```sh
+launchctl print gui/$(id -u)/com.tom.buddy.ble-bridge
+```
+
+Run either the serial touch bridge or the BLE bridge for tap-to-focus. Running both while USB is attached can focus the same session twice, because Buddy emits tap events on both transports.
 
 Copies of the LaunchAgent definitions are kept in `launchd/`; the active copies live in `~/Library/LaunchAgents/`.
 
@@ -138,11 +157,28 @@ python3 -m venv .venv
 python3 -m pip install -r requirements.txt
 ```
 
+The BLE bridge depends on `bleak`. On macOS, CoreBluetooth also needs a small app wrapper with a Bluetooth usage description; otherwise command-line Python can abort before macOS shows the permission prompt.
+
 Build and flash the native firmware:
 
 ```sh
 make PIO=.venv/bin/platformio build
 make PIO=.venv/bin/platformio PORT=/dev/cu.usbmodem101 flash
+```
+
+Start the BLE bridge manually for testing:
+
+```sh
+python3 tools/install_ble_app.py
+open -W -n -a /Users/tom/Applications/BuddyBLE.app --args --scan
+tail -f ~/.local/state/buddy/ble-bridge.log
+```
+
+Install the BLE LaunchAgent:
+
+```sh
+cp launchd/com.tom.buddy.ble-bridge.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tom.buddy.ble-bridge.plist
 ```
 
 If the touch bridge is holding the serial device while you flash, stop it first:

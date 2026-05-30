@@ -2,3 +2,4 @@ esptool==5.2.0
 mpremote==1.28.0
 platformio==6.1.19
 pyserial==3.5
+bleak==3.0.2

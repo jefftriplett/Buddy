@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import platform
@@ -13,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+from buddy_focus import short_key
 import buddy_signal
 
 
@@ -105,11 +105,6 @@ def clean_part(value: str) -> str:
     return " ".join(value.replace("|", "-").split())
 
 
-def short_key(prefix: str, value: str) -> str:
-    digest = hashlib.sha1(value.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"{prefix}:{digest}"
-
-
 def session_key_for(args: argparse.Namespace, agent: str, cwd: Path) -> str:
     explicit = args.session_key or os.environ.get("BUDDY_SESSION_KEY", "")
     if explicit:
@@ -147,12 +142,15 @@ def record_context(
     cwd: str,
     project: str,
     branch: str,
+    title: str,
     event_id: str,
     session_key: str,
     focus_id: str,
     ghostty_window_id: str,
     ghostty_tab_id: str,
     ghostty_terminal_id: str,
+    codex_session_id: str,
+    codex_session_path: str,
     source: str,
     app: str,
     tty: str,
@@ -164,6 +162,7 @@ def record_context(
         "cwd": cwd,
         "project": project,
         "branch": branch,
+        "title": title,
         "event_id": event_id,
         "session_key": session_key,
         "focus_id": focus_id,
@@ -175,6 +174,10 @@ def record_context(
         "tty": tty,
         "ts": time.time(),
     }
+    if codex_session_id:
+        entry["codex_session_id"] = codex_session_id
+    if codex_session_path:
+        entry["codex_session_path"] = codex_session_path
 
     context = load_context(path)
     history = context.setdefault("history", [])
@@ -185,10 +188,19 @@ def record_context(
 
 
 def send_line(status: str, payload: str, args: argparse.Namespace) -> str:
-    port = buddy_signal.find_port(args.port)
     line = status if not payload else f"{status} {payload}"
     wire = (line + "\n").encode("utf-8")
 
+    socket_path = buddy_signal.bridge_socket_path(args.socket)
+    if args.transport == "ble" or (args.transport == "auto" and socket_path.exists()):
+        try:
+            buddy_signal.send_with_bridge(wire, socket_path, args.timeout)
+            return f"sent via BLE bridge: {line}"
+        except Exception as exc:
+            if args.transport == "ble":
+                raise RuntimeError(f"BLE bridge send failed: {exc}") from exc
+
+    port = buddy_signal.find_port(args.port)
     prefer_posix = platform.system() == "Darwin" and port.startswith("/dev/cu.")
     if prefer_posix:
         buddy_signal.send_with_posix(port, args.baud, wire)
@@ -214,18 +226,28 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--cwd", default=os.getcwd(), help="Project working directory.")
     parser.add_argument("--project", help="Project folder name. Defaults to git root basename.")
     parser.add_argument("--branch", help="Branch name. Defaults to git branch for --cwd.")
+    parser.add_argument("--title", default=os.environ.get("BUDDY_TITLE", ""), help="Optional task title shown on Buddy.")
     parser.add_argument("--source", default=os.environ.get("BUDDY_SOURCE", ""), help="Where the notification came from.")
     parser.add_argument("--app", default=os.environ.get("BUDDY_APP", ""), help="Preferred Mac app to focus.")
     parser.add_argument("--tty", default=os.environ.get("BUDDY_TTY", ""), help="TTY/window hint for terminal agents.")
     parser.add_argument("--ghostty-window-id", default=os.environ.get("BUDDY_GHOSTTY_WINDOW_ID", ""))
     parser.add_argument("--ghostty-tab-id", default=os.environ.get("BUDDY_GHOSTTY_TAB_ID", ""))
     parser.add_argument("--ghostty-terminal-id", default=os.environ.get("BUDDY_GHOSTTY_TERMINAL_ID", ""))
+    parser.add_argument("--codex-session-id", default=os.environ.get("BUDDY_CODEX_SESSION_ID", ""))
+    parser.add_argument("--codex-session-path", default=os.environ.get("BUDDY_CODEX_SESSION_PATH", ""))
     parser.add_argument("--session-key", default=os.environ.get("BUDDY_SESSION_KEY", ""), help="Stable focus key for one agent session.")
     parser.add_argument("--context-state", type=Path, default=DEFAULT_CONTEXT_STATE)
     parser.add_argument("--no-record", action="store_true", help="Do not update the Buddy focus context state.")
     parser.add_argument("--port", help="Serial port. Defaults to BUDDY_PORT or auto-detect.")
     parser.add_argument("--baud", type=int, default=buddy_signal.DEFAULT_BAUD)
     parser.add_argument("--timeout", type=float, default=1.0)
+    parser.add_argument(
+        "--transport",
+        choices=("auto", "serial", "ble"),
+        default=os.environ.get("BUDDY_TRANSPORT", "auto"),
+        help="Transport to use. auto prefers the BLE bridge when it is running.",
+    )
+    parser.add_argument("--socket", type=Path, help="BLE bridge socket. Defaults to BUDDY_BLE_SOCKET.")
     parser.add_argument("--dry-run", action="store_true", help="Print the payload without serial I/O.")
     parser.add_argument("--quiet", action="store_true", help="Do not print success output.")
     args = parser.parse_args(argv)
@@ -237,18 +259,22 @@ def main(argv: list[str]) -> int:
         agent = ""
         project = ""
         branch = ""
+        title = ""
         event_id = ""
     else:
         cwd = Path(args.cwd).expanduser()
         agent = clean_part(args.agent_opt or args.agent_pos or os.environ.get("BUDDY_AGENT", "agent"))
         project = clean_part(args.project or project_for(cwd))
         branch = clean_part(args.branch or branch_for(cwd))
+        title = clean_part(args.title)
         session_key = session_key_for(args, agent, cwd)
         event_id = make_event_id() if status in {"done", "approval", "question"} else ""
         focus_id = session_key or event_id
         payload = f"{agent}|{project}|{branch}"
-        if focus_id:
+        if focus_id or title:
             payload = f"{payload}|{focus_id}"
+        if title:
+            payload = f"{payload}|{title}"
     if status in {"mute", "unmute"}:
         session_key = ""
         focus_id = ""
@@ -275,12 +301,15 @@ def main(argv: list[str]) -> int:
             cwd=str(cwd),
             project=project,
             branch=branch,
+            title=title,
             event_id=event_id,
             session_key=session_key,
             focus_id=focus_id,
             ghostty_window_id=clean_part(args.ghostty_window_id),
             ghostty_tab_id=clean_part(args.ghostty_tab_id),
             ghostty_terminal_id=clean_part(args.ghostty_terminal_id),
+            codex_session_id=clean_part(args.codex_session_id),
+            codex_session_path=clean_part(args.codex_session_path),
             source=clean_part(args.source or "manual").lower(),
             app=args.app,
             tty=args.tty,

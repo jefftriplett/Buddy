@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
@@ -13,20 +12,30 @@ import time
 from pathlib import Path
 from typing import Any
 
+from buddy_focus import codex_session_id_from_path, session_key_for_path, valid_codex_session_id
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTIFY = ROOT / "tools" / "buddy_notify.py"
 DEFAULT_SESSIONS = Path.home() / ".codex" / "sessions"
+DEFAULT_SESSION_INDEX = Path.home() / ".codex" / "session_index.jsonl"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "buddy" / "codex-watch.json"
-DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
-TERMINAL_SOURCES = {"ghostty", "shell"}
+SESSION_TITLE_WAIT_SEC = float(os.environ.get("BUDDY_CODEX_TITLE_WAIT", "3.0"))
 
 
 def load_state(path: Path) -> dict[str, Any]:
     try:
         return json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
-        return {"files": {}, "turn_cwd": {}, "file_cwd": {}, "file_session_key": {}, "seen": []}
+        return {
+            "files": {},
+            "turn_cwd": {},
+            "file_cwd": {},
+            "file_session_key": {},
+            "file_title": {},
+            "active_turn": {},
+            "seen": [],
+        }
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
@@ -48,26 +57,6 @@ def parse_line(line: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
-
-
-def norm(value: str) -> str:
-    return " ".join(value.casefold().split())
-
-
-def load_context_history(path: Path = DEFAULT_CONTEXT_STATE) -> list[dict[str, Any]]:
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(value, dict):
-        return []
-    history = value.get("history", [])
-    return [entry for entry in history if isinstance(entry, dict)]
-
-
-def short_key(prefix: str, value: str) -> str:
-    digest = hashlib.sha1(value.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"{prefix}:{digest}"
 
 
 def remember_context(state: dict[str, Any], path: Path, payload: dict[str, Any]) -> None:
@@ -127,6 +116,16 @@ def trim_state(state: dict[str, Any]) -> None:
         for key in list(file_session_key)[:-500]:
             file_session_key.pop(key, None)
 
+    file_title = state.setdefault("file_title", {})
+    if len(file_title) > 500:
+        for key in list(file_title)[:-500]:
+            file_title.pop(key, None)
+
+    active_turn = state.setdefault("active_turn", {})
+    if len(active_turn) > 500:
+        for key in list(active_turn)[:-500]:
+            active_turn.pop(key, None)
+
 
 QUESTION_STARTS = (
     "which ",
@@ -148,61 +147,107 @@ def looks_like_question(text: str) -> bool:
     return stripped.endswith("?") or any(lowered.startswith(prefix) for prefix in QUESTION_STARTS)
 
 
-def fallback_session_key(path: Path) -> str:
-    return short_key("cx", str(path))
+def codex_session_id_from_file(path: Path) -> str:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for _ in range(20):
+                line = handle.readline()
+                if not line:
+                    break
+                record = parse_line(line)
+                if not record or record.get("type") != "session_meta":
+                    continue
+                payload = record.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                session_id = valid_codex_session_id(payload.get("id"))
+                if session_id:
+                    return session_id
+    except OSError:
+        pass
+
+    return codex_session_id_from_path(str(path))
 
 
-def is_fallback_session_key(path: Path, session_key: str) -> bool:
-    return session_key == fallback_session_key(path)
-
-
-def match_terminal_session_key(cwd: str, state: dict[str, Any]) -> str:
-    if not cwd:
+def session_title_from_index(session_id: str, index_path: Path | None = None) -> str:
+    session_id = valid_codex_session_id(session_id)
+    if not session_id:
         return ""
 
-    assigned = {
-        value
-        for value in state.setdefault("file_session_key", {}).values()
-        if isinstance(value, str) and value
-    }
-    first_match = ""
-    for entry in reversed(load_context_history()):
-        if str(entry.get("source", "")) not in TERMINAL_SOURCES:
-            continue
-        if norm(str(entry.get("agent", ""))) != "codex":
-            continue
-        if str(entry.get("cwd", "")) != cwd:
-            continue
+    title = ""
+    index_path = DEFAULT_SESSION_INDEX if index_path is None else index_path
+    try:
+        with index_path.expanduser().open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                record = parse_line(line)
+                if not record or valid_codex_session_id(record.get("id")) != session_id:
+                    continue
+                thread_name = record.get("thread_name")
+                if isinstance(thread_name, str) and thread_name.strip():
+                    title = " ".join(thread_name.split())
+    except OSError:
+        return ""
 
-        session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
-        if not session_key:
-            continue
-        if not first_match:
-            first_match = session_key
-        if session_key not in assigned:
-            return session_key
+    return title
 
-    return first_match
+
+def session_title_for_file(path: Path, state: dict[str, Any], index_path: Path | None = None) -> str:
+    titles = state.setdefault("file_title", {})
+    key = str(path)
+    existing = titles.get(key)
+
+    session_id = codex_session_id_from_file(path)
+    title = session_title_from_index(session_id, index_path) if session_id else ""
+    if title:
+        titles[key] = title
+        return title
+
+    return existing if isinstance(existing, str) else ""
+
+
+def wait_for_session_title(
+    path: Path,
+    state: dict[str, Any],
+    index_path: Path | None = None,
+    timeout: float | None = None,
+    poll: float = 0.25,
+) -> str:
+    timeout = SESSION_TITLE_WAIT_SEC if timeout is None else timeout
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        title = session_title_for_file(path, state, index_path)
+        if title or time.monotonic() >= deadline:
+            return title
+        time.sleep(poll)
 
 
 def session_key_for_file(path: Path, cwd: str, state: dict[str, Any]) -> str:
-    key = str(path)
-    file_session_key = state.setdefault("file_session_key", {})
-    existing = file_session_key.get(key)
-    if isinstance(existing, str) and existing:
-        if is_fallback_session_key(path, existing):
-            upgraded = match_terminal_session_key(cwd, state)
-            if upgraded:
-                file_session_key[key] = upgraded
-                return upgraded
-        return existing
-
-    session_key = match_terminal_session_key(cwd, state) or fallback_session_key(path)
-    file_session_key[key] = session_key
-    return session_key
+    return session_key_for_path("codex", path, cwd, state)
 
 
-def notify_status(status: str, cwd: str, session_key: str, debug: bool) -> None:
+def title_sent_key(path: Path, title: str) -> str:
+    return f"title:{path}:{title}"
+
+
+def mark_title_sent(state: dict[str, Any], path: Path, title: str) -> None:
+    if title:
+        seen_once(state, title_sent_key(path, title))
+
+
+def maybe_notify_title_update(path: Path, state: dict[str, Any], debug: bool) -> bool:
+    if not state.setdefault("active_turn", {}).get(str(path)):
+        return False
+    title = session_title_for_file(path, state)
+    if not title or seen_once(state, title_sent_key(path, title)):
+        return False
+    cwd = cwd_for_turn(path, "", state)
+    notify_status("busy", cwd, path, session_key_for_file(path, cwd, state), debug, title)
+    return True
+
+
+def notify_status(status: str, cwd: str, path: Path, session_key: str, debug: bool, title: str = "") -> None:
+    session_id = codex_session_id_from_file(path)
+    title = title or session_title_for_file(path, {})
     command = [
         sys.executable,
         str(NOTIFY),
@@ -217,8 +262,14 @@ def notify_status(status: str, cwd: str, session_key: str, debug: bool) -> None:
         "Codex",
         "--session-key",
         session_key,
+        "--codex-session-path",
+        str(path),
         "--quiet",
     ]
+    if session_id:
+        command.extend(("--codex-session-id", session_id))
+    if title:
+        command.extend(("--title", title))
     if debug:
         print(f"buddy-codex-watch: notify {' '.join(command)}", flush=True)
     try:
@@ -277,9 +328,21 @@ def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], de
             return False
         if seen_once(state, f"busy:{turn_id}"):
             return False
+        state.setdefault("active_turn", {})[str(path)] = turn_id
         cwd = cwd_for_turn(path, turn_id, state)
-        notify_status("busy", cwd, session_key_for_file(path, cwd, state), debug)
+        title = wait_for_session_title(path, state)
+        notify_status("busy", cwd, path, session_key_for_file(path, cwd, state), debug, title)
+        mark_title_sent(state, path, title)
         return True
+
+    if event_type in {"user_message", "agent_message"}:
+        maybe_notify_title_update(path, state, debug)
+        return False
+
+    title = session_title_for_file(path, state)
+
+    if event_type == "token_count":
+        return maybe_notify_title_update(path, state, debug)
 
     if event_type == "dynamic_tool_call_request":
         status = approval_status(payload)
@@ -289,7 +352,7 @@ def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], de
         if seen_once(state, f"{status}:{call_id}"):
             return False
         cwd = cwd_for_turn(path, turn_id, state)
-        notify_status(status, cwd, session_key_for_file(path, cwd, state), debug)
+        notify_status(status, cwd, path, session_key_for_file(path, cwd, state), debug, title)
         return True
 
     if event_type == "turn_aborted":
@@ -298,7 +361,8 @@ def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], de
         if seen_once(state, f"error:{turn_id}"):
             return False
         cwd = cwd_for_turn(path, turn_id, state)
-        notify_status("error", cwd, session_key_for_file(path, cwd, state), debug)
+        notify_status("error", cwd, path, session_key_for_file(path, cwd, state), debug, title)
+        state.setdefault("active_turn", {}).pop(str(path), None)
         return True
 
     if event_type != "task_complete":
@@ -312,7 +376,8 @@ def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], de
 
     status = "question" if looks_like_question(str(payload.get("last_agent_message") or "")) else "done"
     cwd = cwd_for_turn(path, turn_id, state)
-    notify_status(status, cwd, session_key_for_file(path, cwd, state), debug)
+    notify_status(status, cwd, path, session_key_for_file(path, cwd, state), debug, title)
+    state.setdefault("active_turn", {}).pop(str(path), None)
     return True
 
 

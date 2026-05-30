@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
@@ -13,12 +12,12 @@ import time
 from pathlib import Path
 from typing import Any
 
+from buddy_focus import session_key_for_path
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTIFY = ROOT / "tools" / "buddy_notify.py"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "buddy" / "agent-watch.json"
-DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
-TERMINAL_SOURCES = {"ghostty", "shell"}
 WATCHES = (
     ("claude", Path.home() / ".claude" / "projects"),
     ("pi", Path.home() / ".pi" / "agent" / "sessions"),
@@ -81,79 +80,8 @@ def parse_line(line: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def norm(value: str) -> str:
-    return " ".join(value.casefold().split())
-
-
-def load_context_history(path: Path = DEFAULT_CONTEXT_STATE) -> list[dict[str, Any]]:
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(value, dict):
-        return []
-    history = value.get("history", [])
-    return [entry for entry in history if isinstance(entry, dict)]
-
-
-def short_key(prefix: str, value: str) -> str:
-    digest = hashlib.sha1(value.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"{prefix}:{digest}"
-
-
-def fallback_session_key(agent: str, path: Path) -> str:
-    prefix = "cl" if agent == "claude" else "pi"
-    return short_key(prefix, f"{agent}:{path}")
-
-
-def is_fallback_session_key(agent: str, path: Path, session_key: str) -> bool:
-    return session_key == fallback_session_key(agent, path)
-
-
-def match_terminal_session_key(agent: str, cwd: str, state: dict[str, Any]) -> str:
-    if not cwd:
-        return ""
-
-    assigned = {
-        value
-        for value in state.setdefault("file_session_key", {}).values()
-        if isinstance(value, str) and value
-    }
-    first_match = ""
-    for entry in reversed(load_context_history()):
-        if str(entry.get("source", "")) not in TERMINAL_SOURCES:
-            continue
-        if norm(str(entry.get("agent", ""))) != norm(agent):
-            continue
-        if str(entry.get("cwd", "")) != cwd:
-            continue
-
-        session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
-        if not session_key:
-            continue
-        if not first_match:
-            first_match = session_key
-        if session_key not in assigned:
-            return session_key
-
-    return first_match
-
-
 def session_key_for_file(agent: str, path: Path, cwd: str, state: dict[str, Any]) -> str:
-    key = f"{agent}:{path}"
-    file_session_key = state.setdefault("file_session_key", {})
-    existing = file_session_key.get(key)
-    if isinstance(existing, str) and existing:
-        if is_fallback_session_key(agent, path, existing):
-            upgraded = match_terminal_session_key(agent, cwd, state)
-            if upgraded:
-                file_session_key[key] = upgraded
-                return upgraded
-        return existing
-
-    session_key = match_terminal_session_key(agent, cwd, state) or fallback_session_key(agent, path)
-    file_session_key[key] = session_key
-    return session_key
+    return session_key_for_path(agent, path, cwd, state)
 
 
 def remember_context(agent: str, path: Path, state: dict[str, Any], record: dict[str, Any]) -> None:

@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import glob
-import json
 import os
 import select
 import subprocess
@@ -15,10 +13,22 @@ import time
 from pathlib import Path
 from typing import Any
 
+from buddy_focus import (
+    DEFAULT_CONTEXT_STATE,
+    TERMINAL_SOURCES,
+    codex_session_id_from_path,
+    context_session_key,
+    enrich_terminal_context,
+    focus_id_matches,
+    load_context,
+    load_json_dict,
+    norm,
+    valid_codex_session_id,
+)
 import buddy_signal
 
 
-DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
+DEFAULT_CODEX_WATCH_STATE = Path.home() / ".local" / "state" / "buddy" / "codex-watch.json"
 APP_IDS = {
     "Codex": "com.openai.codex",
     "Ghostty": "com.mitchellh.ghostty",
@@ -27,26 +37,10 @@ PROCESS_NAMES = {
     "Codex": "Codex",
     "Ghostty": "ghostty",
 }
-TERMINAL_SOURCES = {"ghostty", "shell"}
-PROVISIONAL_SESSION_KEY_PREFIXES = ("cl:", "pi:", "cx:")
-TERMINAL_CONTEXT_MATCH_WINDOW_SEC = 12 * 60 * 60
-TERMINAL_CONTEXT_START_GRACE_SEC = 10
 
 
 def log(message: str) -> None:
     print(f"buddy-touch: {message}", flush=True)
-
-
-def load_context(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {"history": []}
-    return value if isinstance(value, dict) else {"history": []}
-
-
-def norm(value: str) -> str:
-    return " ".join(value.casefold().split())
 
 
 def parse_focus(line: str) -> dict[str, str] | None:
@@ -81,23 +75,6 @@ def entry_matches(entry: dict[str, Any], event: dict[str, str]) -> bool:
     return True
 
 
-def focus_ids(entry: dict[str, Any]) -> tuple[str, ...]:
-    return (
-        str(entry.get("focus_id", "")),
-        str(entry.get("session_key", "")),
-        str(entry.get("event_id", "")),
-    )
-
-
-def focus_id_matches(entry: dict[str, Any], focus_id: str) -> bool:
-    wanted = norm(focus_id)
-    return bool(wanted and any(norm(value) == wanted for value in focus_ids(entry) if value))
-
-
-def entry_ts(entry: dict[str, Any]) -> float:
-    return float(entry.get("ts", 0) or 0)
-
-
 def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, Any]:
     history = [entry for entry in context.get("history", []) if isinstance(entry, dict)]
     fallback = context.get("last") if isinstance(context.get("last"), dict) else {}
@@ -117,103 +94,6 @@ def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, An
             return enrich_terminal_context(entry, history)
 
     return enrich_terminal_context(fallback, history) if fallback else event
-
-
-def with_terminal_context(entry: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
-    enriched = dict(entry)
-    enriched["source"] = candidate.get("source", entry.get("source", ""))
-    enriched["app"] = candidate.get("app") or "Ghostty"
-    enriched["tty"] = candidate.get("tty", "")
-    enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
-    enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
-    enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
-    return enriched
-
-
-def terminal_context_candidates(entry: dict[str, Any], history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    agent = norm(str(entry.get("agent", "")))
-    cwd = str(entry.get("cwd", ""))
-    branch = norm(str(entry.get("branch", "")))
-    ts = entry_ts(entry)
-    candidates = []
-
-    for candidate in history:
-        if str(candidate.get("source", "")) not in TERMINAL_SOURCES:
-            continue
-        if norm(str(candidate.get("agent", ""))) != agent:
-            continue
-        if str(candidate.get("cwd", "")) != cwd:
-            continue
-        candidate_branch = norm(str(candidate.get("branch", "")))
-        if branch and candidate_branch and candidate_branch != branch:
-            continue
-        candidate_ts = entry_ts(candidate)
-        if ts and abs(ts - candidate_ts) > TERMINAL_CONTEXT_MATCH_WINDOW_SEC:
-            continue
-        candidates.append(candidate)
-
-    return candidates
-
-
-def first_session_ts(history: list[dict[str, Any]], session_key: str) -> float:
-    timestamps = [entry_ts(entry) for entry in history if focus_id_matches(entry, session_key) and entry_ts(entry)]
-    return min(timestamps) if timestamps else 0
-
-
-def unique_terminal_context(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
-    identities = {
-        (
-            str(candidate.get("ghostty_window_id", "")),
-            str(candidate.get("ghostty_tab_id", "")),
-            str(candidate.get("ghostty_terminal_id", "")),
-            str(candidate.get("tty", "")),
-        )
-        for candidate in candidates
-    }
-    identities = {identity for identity in identities if any(identity)}
-    if len(identities) == 1:
-        return candidates[-1]
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def enrich_terminal_context(entry: dict[str, Any], history: list[dict[str, Any]]) -> dict[str, Any]:
-    source = str(entry.get("source", ""))
-    agent = norm(str(entry.get("agent", "")))
-    cwd = str(entry.get("cwd", ""))
-
-    if source in TERMINAL_SOURCES or not agent or not cwd:
-        return entry
-
-    session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
-    if session_key:
-        for candidate in reversed(history):
-            if str(candidate.get("source", "")) not in TERMINAL_SOURCES:
-                continue
-            if not focus_id_matches(candidate, session_key):
-                continue
-            return with_terminal_context(entry, candidate)
-
-    candidates = terminal_context_candidates(entry, history)
-    if session_key:
-        if session_key.startswith(PROVISIONAL_SESSION_KEY_PREFIXES):
-            started = first_session_ts(history, session_key) or entry_ts(entry)
-            earlier = [
-                candidate
-                for candidate in candidates
-                if entry_ts(candidate) <= started + TERMINAL_CONTEXT_START_GRACE_SEC
-            ]
-            if earlier:
-                return with_terminal_context(entry, earlier[-1])
-
-        unique_candidate = unique_terminal_context(candidates)
-        if unique_candidate:
-            return with_terminal_context(entry, unique_candidate)
-        return entry
-
-    if candidates:
-        return with_terminal_context(entry, candidates[-1])
-
-    return entry
 
 
 def target_app(entry: dict[str, Any]) -> str:
@@ -262,6 +142,74 @@ def activate_app(app: str) -> bool:
     if result.returncode != 0:
         log(f"activate {app} failed: {result.stderr.strip()}")
         return False
+    return True
+
+
+def path_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def codex_session_id_from_watch_state(session_key: str) -> str:
+    if not session_key:
+        return ""
+
+    file_session_key = load_json_dict(DEFAULT_CODEX_WATCH_STATE).get("file_session_key", {})
+    if not isinstance(file_session_key, dict):
+        return ""
+
+    matches = [
+        Path(path)
+        for path, key in file_session_key.items()
+        if isinstance(path, str) and isinstance(key, str) and key == session_key
+    ]
+    matches.sort(key=path_mtime, reverse=True)
+    for path in matches:
+        session_id = codex_session_id_from_path(str(path))
+        if session_id:
+            return session_id
+    return ""
+
+
+def codex_session_id_for_entry(entry: dict[str, Any]) -> str:
+    session_id = valid_codex_session_id(entry.get("codex_session_id"))
+    if session_id:
+        return session_id
+
+    session_id = codex_session_id_from_path(entry.get("codex_session_path"))
+    if session_id:
+        return session_id
+
+    return codex_session_id_from_watch_state(context_session_key(entry))
+
+
+def open_codex_session(entry: dict[str, Any]) -> bool:
+    session_id = codex_session_id_for_entry(entry)
+    if not session_id:
+        return False
+
+    url = f"codex://threads/{session_id}"
+    command = ["open", "-b", APP_IDS["Codex"], url]
+    try:
+        result = subprocess.run(
+            command,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"open Codex session failed: {exc}")
+        return False
+
+    if result.returncode != 0:
+        log(f"open Codex session failed: {result.stderr.strip()}")
+        return False
+
+    log(f"opened Codex session {session_id}")
     return True
 
 
@@ -475,6 +423,10 @@ def focus_event(event: dict[str, str], context_path: Path) -> int:
         f"project={entry.get('project', '')} branch={entry.get('branch', '')} "
         f"source={entry.get('source', '')}"
     )
+
+    if app == "Codex" and open_codex_session(entry):
+        activate_app(app)
+        return 0
 
     if not activate_app(app):
         return 1

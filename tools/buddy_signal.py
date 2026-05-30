@@ -7,17 +7,45 @@ import argparse
 import glob
 import os
 import platform
+import socket
 import sys
 import time
+from pathlib import Path
 
 
 DEFAULT_BAUD = 115200
+DEFAULT_BLE_SOCKET = Path.home() / ".local" / "state" / "buddy" / "ble-bridge.sock"
 DEFAULT_PATTERNS = (
     "/dev/cu.usbmodem*",
     "/dev/tty.usbmodem*",
     "/dev/ttyACM*",
     "/dev/ttyUSB*",
 )
+
+
+def bridge_socket_path(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        return explicit.expanduser()
+    env_socket = os.environ.get("BUDDY_BLE_SOCKET")
+    if env_socket:
+        return Path(env_socket).expanduser()
+    return DEFAULT_BLE_SOCKET
+
+
+def send_with_bridge(payload: bytes, socket_path: Path | None = None, timeout: float = 1.0) -> None:
+    path = bridge_socket_path(socket_path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(path))
+        client.sendall(payload)
+        try:
+            client.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        reply = client.recv(4096).decode("utf-8", "replace").strip()
+
+    if not reply.startswith("OK"):
+        raise RuntimeError(reply or "BLE bridge did not acknowledge the command")
 
 
 def find_port(explicit: str | None = None) -> str:
@@ -91,13 +119,30 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--port", help="Serial port. Defaults to BUDDY_PORT or auto-detect.")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     parser.add_argument("--timeout", type=float, default=1.0)
+    parser.add_argument(
+        "--transport",
+        choices=("auto", "serial", "ble"),
+        default=os.environ.get("BUDDY_TRANSPORT", "auto"),
+        help="Transport to use. auto prefers the BLE bridge when it is running.",
+    )
+    parser.add_argument("--socket", type=Path, help="BLE bridge socket. Defaults to BUDDY_BLE_SOCKET.")
     args = parser.parse_args(argv)
 
-    port = find_port(args.port)
     label = " ".join(args.agent).strip()
     line = args.status if not label else f"{args.status} {label}"
     payload = (line + "\n").encode("utf-8")
 
+    socket_path = bridge_socket_path(args.socket)
+    if args.transport == "ble" or (args.transport == "auto" and socket_path.exists()):
+        try:
+            send_with_bridge(payload, socket_path, args.timeout)
+            print(f"sent via BLE bridge: {line}")
+            return 0
+        except Exception as exc:
+            if args.transport == "ble":
+                raise SystemExit(f"BLE bridge send failed: {exc}") from exc
+
+    port = find_port(args.port)
     prefer_posix = platform.system() == "Darwin" and port.startswith("/dev/cu.")
     if prefer_posix:
         send_with_posix(port, args.baud, payload)
