@@ -49,6 +49,7 @@ def main(argv):
     assets = [
         ('OPENAI', 'openai.pbm'),
         ('CLAUDE', 'claude.pbm'),
+        ('CLAUDE_DETAIL', 'claude_detail.pbm'),
         ('PI', 'pi.pbm'),
     ]
     root = Path(__file__).parent / 'logo_assets'

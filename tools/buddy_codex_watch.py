@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -17,13 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 NOTIFY = ROOT / "tools" / "buddy_notify.py"
 DEFAULT_SESSIONS = Path.home() / ".codex" / "sessions"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "buddy" / "codex-watch.json"
+DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
+TERMINAL_SOURCES = {"ghostty", "shell"}
 
 
 def load_state(path: Path) -> dict[str, Any]:
     try:
         return json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
-        return {"files": {}, "turn_cwd": {}, "file_cwd": {}, "seen": []}
+        return {"files": {}, "turn_cwd": {}, "file_cwd": {}, "file_session_key": {}, "seen": []}
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
@@ -45,6 +48,26 @@ def parse_line(line: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
+
+
+def norm(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def load_context_history(path: Path = DEFAULT_CONTEXT_STATE) -> list[dict[str, Any]]:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(value, dict):
+        return []
+    history = value.get("history", [])
+    return [entry for entry in history if isinstance(entry, dict)]
+
+
+def short_key(prefix: str, value: str) -> str:
+    digest = hashlib.sha1(value.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{prefix}:{digest}"
 
 
 def remember_context(state: dict[str, Any], path: Path, payload: dict[str, Any]) -> None:
@@ -99,12 +122,82 @@ def trim_state(state: dict[str, Any]) -> None:
         for key in list(turn_cwd)[:-500]:
             turn_cwd.pop(key, None)
 
+    file_session_key = state.setdefault("file_session_key", {})
+    if len(file_session_key) > 500:
+        for key in list(file_session_key)[:-500]:
+            file_session_key.pop(key, None)
 
-def notify_done(cwd: str, debug: bool) -> None:
-    command = (
+
+QUESTION_STARTS = (
+    "which ",
+    "what ",
+    "should ",
+    "do you ",
+    "can you ",
+    "would you ",
+    "could you ",
+    "tell me ",
+)
+
+
+def looks_like_question(text: str) -> bool:
+    stripped = " ".join(text.strip().split())
+    if not stripped:
+        return False
+    lowered = stripped.lower()
+    return stripped.endswith("?") or any(lowered.startswith(prefix) for prefix in QUESTION_STARTS)
+
+
+def fallback_session_key(path: Path) -> str:
+    return short_key("cx", str(path))
+
+
+def match_terminal_session_key(cwd: str, state: dict[str, Any]) -> str:
+    if not cwd:
+        return ""
+
+    assigned = {
+        value
+        for value in state.setdefault("file_session_key", {}).values()
+        if isinstance(value, str) and value
+    }
+    first_match = ""
+    for entry in reversed(load_context_history()):
+        if str(entry.get("source", "")) not in TERMINAL_SOURCES:
+            continue
+        if norm(str(entry.get("agent", ""))) != "codex":
+            continue
+        if str(entry.get("cwd", "")) != cwd:
+            continue
+
+        session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
+        if not session_key:
+            continue
+        if not first_match:
+            first_match = session_key
+        if session_key not in assigned:
+            return session_key
+
+    return first_match
+
+
+def session_key_for_file(path: Path, cwd: str, state: dict[str, Any]) -> str:
+    key = str(path)
+    file_session_key = state.setdefault("file_session_key", {})
+    existing = file_session_key.get(key)
+    if isinstance(existing, str) and existing:
+        return existing
+
+    session_key = match_terminal_session_key(cwd, state) or fallback_session_key(path)
+    file_session_key[key] = session_key
+    return session_key
+
+
+def notify_status(status: str, cwd: str, session_key: str, debug: bool) -> None:
+    command = [
         sys.executable,
         str(NOTIFY),
-        "done",
+        status,
         "--agent",
         "codex",
         "--cwd",
@@ -113,8 +206,10 @@ def notify_done(cwd: str, debug: bool) -> None:
         "codex-watch",
         "--app",
         "Codex",
+        "--session-key",
+        session_key,
         "--quiet",
-    )
+    ]
     if debug:
         print(f"buddy-codex-watch: notify {' '.join(command)}", flush=True)
     try:
@@ -129,6 +224,32 @@ def notify_done(cwd: str, debug: bool) -> None:
         print(f"buddy-codex-watch: notify failed: {exc}", flush=True)
 
 
+def cwd_for_turn(path: Path, turn_id: Any, state: dict[str, Any]) -> str:
+    cwd = ""
+    if isinstance(turn_id, str):
+        cwd = state.setdefault("turn_cwd", {}).get(turn_id, "")
+    cwd = cwd or state.setdefault("file_cwd", {}).get(str(path), "")
+    return cwd or str(Path.home())
+
+
+def seen_once(state: dict[str, Any], key: str) -> bool:
+    seen = state.setdefault("seen", [])
+    if key in seen:
+        return True
+    seen.append(key)
+    return False
+
+
+def approval_status(payload: dict[str, Any]) -> str:
+    tool = str(payload.get("tool") or "")
+    args = payload.get("arguments")
+    if tool == "request_user_input":
+        return "question"
+    if isinstance(args, dict) and str(args.get("mode", "")).startswith("suggested_"):
+        return "approval"
+    return ""
+
+
 def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], debug: bool) -> bool:
     kind = record.get("type")
     payload = record.get("payload")
@@ -139,24 +260,50 @@ def process_record(path: Path, record: dict[str, Any], state: dict[str, Any], de
     if kind != "event_msg" or not isinstance(payload, dict):
         return False
 
-    if payload.get("type") != "task_complete":
+    event_type = payload.get("type")
+    turn_id = payload.get("turn_id") or payload.get("turnId")
+
+    if event_type == "task_started":
+        if not isinstance(turn_id, str):
+            return False
+        if seen_once(state, f"busy:{turn_id}"):
+            return False
+        cwd = cwd_for_turn(path, turn_id, state)
+        notify_status("busy", cwd, session_key_for_file(path, cwd, state), debug)
+        return True
+
+    if event_type == "dynamic_tool_call_request":
+        status = approval_status(payload)
+        call_id = payload.get("callId") or payload.get("call_id")
+        if not status or not isinstance(call_id, str):
+            return False
+        if seen_once(state, f"{status}:{call_id}"):
+            return False
+        cwd = cwd_for_turn(path, turn_id, state)
+        notify_status(status, cwd, session_key_for_file(path, cwd, state), debug)
+        return True
+
+    if event_type == "turn_aborted":
+        if not isinstance(turn_id, str):
+            return False
+        if seen_once(state, f"error:{turn_id}"):
+            return False
+        cwd = cwd_for_turn(path, turn_id, state)
+        notify_status("error", cwd, session_key_for_file(path, cwd, state), debug)
+        return True
+
+    if event_type != "task_complete":
         return False
 
-    turn_id = payload.get("turn_id")
-    seen = state.setdefault("seen", [])
-    if isinstance(turn_id, str) and turn_id in seen:
+    if not isinstance(turn_id, str):
         return False
 
-    cwd = ""
-    if isinstance(turn_id, str):
-        cwd = state.setdefault("turn_cwd", {}).get(turn_id, "")
-    cwd = cwd or state.setdefault("file_cwd", {}).get(str(path), "")
-    if not cwd:
-        cwd = str(Path.home())
+    if seen_once(state, f"finish:{turn_id}"):
+        return False
 
-    notify_done(cwd, debug)
-    if isinstance(turn_id, str):
-        seen.append(turn_id)
+    status = "question" if looks_like_question(str(payload.get("last_agent_message") or "")) else "done"
+    cwd = cwd_for_turn(path, turn_id, state)
+    notify_status(status, cwd, session_key_for_file(path, cwd, state), debug)
     return True
 
 

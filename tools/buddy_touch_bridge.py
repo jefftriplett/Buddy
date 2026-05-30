@@ -78,14 +78,27 @@ def entry_matches(entry: dict[str, Any], event: dict[str, str]) -> bool:
     return True
 
 
+def focus_ids(entry: dict[str, Any]) -> tuple[str, ...]:
+    return (
+        str(entry.get("focus_id", "")),
+        str(entry.get("session_key", "")),
+        str(entry.get("event_id", "")),
+    )
+
+
+def focus_id_matches(entry: dict[str, Any], focus_id: str) -> bool:
+    wanted = norm(focus_id)
+    return bool(wanted and any(norm(value) == wanted for value in focus_ids(entry) if value))
+
+
 def best_context(event: dict[str, str], context: dict[str, Any]) -> dict[str, Any]:
     history = [entry for entry in context.get("history", []) if isinstance(entry, dict)]
     fallback = context.get("last") if isinstance(context.get("last"), dict) else {}
-    event_id = event.get("event_id", "")
+    focus_id = event.get("event_id", "")
 
-    if event_id:
+    if focus_id:
         for entry in reversed(history):
-            if str(entry.get("event_id", "")) == event_id:
+            if focus_id_matches(entry, focus_id):
                 return enrich_terminal_context(entry, history)
 
     for entry in reversed(history):
@@ -107,6 +120,22 @@ def enrich_terminal_context(entry: dict[str, Any], history: list[dict[str, Any]]
 
     if source in TERMINAL_SOURCES or not agent or not cwd:
         return entry
+
+    session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
+    if session_key:
+        for candidate in reversed(history):
+            if str(candidate.get("source", "")) not in TERMINAL_SOURCES:
+                continue
+            if not focus_id_matches(candidate, session_key):
+                continue
+            enriched = dict(entry)
+            enriched["source"] = candidate.get("source", source)
+            enriched["app"] = candidate.get("app") or "Ghostty"
+            enriched["tty"] = candidate.get("tty", "")
+            enriched["ghostty_window_id"] = candidate.get("ghostty_window_id", "")
+            enriched["ghostty_tab_id"] = candidate.get("ghostty_tab_id", "")
+            enriched["ghostty_terminal_id"] = candidate.get("ghostty_terminal_id", "")
+            return enriched
 
     for candidate in reversed(history):
         if str(candidate.get("source", "")) not in TERMINAL_SOURCES:

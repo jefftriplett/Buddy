@@ -29,7 +29,7 @@ static constexpr int BUZZER = 42;
 static constexpr int LCD_WIDTH = 240;
 static constexpr int LCD_HEIGHT = 280;
 static constexpr uint8_t CST816T_ADDR = 0x15;
-static constexpr int DONE_HISTORY_LIMIT = 25;
+static constexpr int SESSION_LIMIT = 25;
 static constexpr int DONE_NAV_TOP = 218;
 static constexpr int DONE_NAV_MID = LCD_WIDTH / 2;
 static constexpr int LOGO_CY = 56;
@@ -40,6 +40,8 @@ static constexpr int META_TOP = 164;
 static constexpr int META_H = 46;
 static constexpr int META_X = 16;
 static constexpr int META_W = LCD_WIDTH - 32;
+static constexpr int STATUS_INDICATOR_W = 24;
+static constexpr int STATUS_INDICATOR_GAP = 8;
 static constexpr uint32_t TOUCH_TAP_DEBOUNCE_MS = 280;
 static constexpr uint32_t TOUCH_TAP_MAX_MS = 900;
 static constexpr uint32_t OPENING_TOAST_MS = 950;
@@ -57,9 +59,11 @@ String agent = "BUDDY";
 String projectFolder = "";
 String branchName = "";
 String focusPayload = "BUDDY||";
+uint32_t lastIndicator = 0;
 uint32_t lastTouchMs = 0;
 uint32_t touchStartMs = 0;
 uint32_t openingToastUntil = 0;
+uint8_t indicatorFrame = 0;
 bool muted = true;
 bool touchReady = false;
 bool touchActive = false;
@@ -69,11 +73,15 @@ int16_t touchStartX = 0;
 int16_t touchStartY = 0;
 int16_t touchLastX = 0;
 int16_t touchLastY = 0;
+int16_t currentIndicatorX = 0;
+int16_t currentIndicatorY = 0;
 
-struct DoneEntry {
+struct SessionEntry {
+  String status;
   String agent;
   String project;
   String branch;
+  String context;
   String focus;
 };
 
@@ -85,9 +93,9 @@ struct Palette {
   uint16_t soft;
 };
 
-DoneEntry doneHistory[DONE_HISTORY_LIMIT];
-int doneCount = 0;
-int historyOffset = 0;
+SessionEntry sessions[SESSION_LIMIT];
+int sessionCount = 0;
+int sessionOffset = 0;
 
 static void touchFeedback();
 
@@ -251,6 +259,24 @@ static Palette statePalette(const String &newState, const String &provider, Stri
     headline = "WORKING";
   } else if (newState == "done") {
     headline = "DONE";
+  } else if (newState == "approval") {
+    palette.accent = RGB565(245, 158, 11);
+    palette.panel = RGB565(255, 243, 205);
+    palette.soft = RGB565(146, 106, 46);
+    if (isPiProvider(provider)) {
+      palette.panel = RGB565(40, 34, 18);
+      palette.soft = RGB565(244, 202, 104);
+    }
+    headline = "APPROVAL";
+  } else if (newState == "question") {
+    palette.accent = RGB565(99, 102, 241);
+    palette.panel = RGB565(231, 232, 255);
+    palette.soft = RGB565(105, 109, 164);
+    if (isPiProvider(provider)) {
+      palette.panel = RGB565(24, 28, 66);
+      palette.soft = RGB565(174, 178, 255);
+    }
+    headline = "QUESTION";
   } else if (newState == "error") {
     palette.bg = RGB565(40, 12, 20);
     palette.fg = RGB565(255, 245, 248);
@@ -346,7 +372,9 @@ static void drawOpenAILogo(int cx, int cy, int /*r*/, const Palette &palette) {
 }
 
 static void drawClaudeLogo(int cx, int cy, int /*r*/, const Palette &palette) {
+  // Body silhouette in coral accent, then dark eye/leg details overlaid in fg
   drawSvgBitmap(cx, cy, CLAUDE_W, CLAUDE_H, CLAUDE_BITMAP, palette.accent);
+  drawSvgBitmap(cx, cy, CLAUDE_DETAIL_W, CLAUDE_DETAIL_H, CLAUDE_DETAIL_BITMAP, palette.fg);
 }
 
 static void drawPiLogo(int cx, int cy, int /*r*/, const Palette &palette) {
@@ -382,6 +410,78 @@ static void drawProviderLogo(const String &provider, int cx, int cy, int r, cons
 
 static void drawStatusBands(const Palette &) {
   // Intentionally blank — top accent line removed for a cleaner look
+}
+
+static void drawStatusIndicatorAt(const String &status, const Palette &palette, int cx, int cy) {
+  gfx->fillRect(cx - STATUS_INDICATOR_W / 2 - 2, cy - 11, STATUS_INDICATOR_W + 4, 22, palette.bg);
+
+  if (status == "busy") {
+    for (int i = 0; i < 3; ++i) {
+      uint16_t color = i == indicatorFrame % 3 ? palette.accent : palette.panel;
+      gfx->fillCircle(cx - 8 + i * 8, cy, i == indicatorFrame % 3 ? 3 : 2, color);
+    }
+    return;
+  }
+
+  if (status == "done") {
+    uint16_t color = indicatorFrame % 2 ? palette.accent : palette.soft;
+    gfx->drawLine(cx - 8, cy + 1, cx - 3, cy + 6, color);
+    gfx->drawLine(cx - 3, cy + 6, cx + 8, cy - 7, color);
+    gfx->drawLine(cx - 8, cy + 2, cx - 3, cy + 7, color);
+    gfx->drawLine(cx - 3, cy + 7, cx + 8, cy - 6, color);
+    return;
+  }
+
+  if (status == "approval") {
+    uint16_t color = indicatorFrame % 2 ? palette.accent : palette.soft;
+    gfx->drawLine(cx, cy - 8, cx + 9, cy, color);
+    gfx->drawLine(cx + 9, cy, cx, cy + 8, color);
+    gfx->drawLine(cx, cy + 8, cx - 9, cy, color);
+    gfx->drawLine(cx - 9, cy, cx, cy - 8, color);
+    gfx->fillRect(cx - 1, cy - 4, 3, 8, color);
+    return;
+  }
+
+  if (status == "question") {
+    gfx->setTextSize(2);
+    gfx->setTextColor(indicatorFrame % 2 ? palette.accent : palette.soft, palette.bg);
+    gfx->setCursor(cx - 5, cy - 8);
+    gfx->print("?");
+    return;
+  }
+
+  gfx->fillCircle(cx, cy, 3, palette.accent);
+}
+
+static void drawHeadlineWithIndicator(const String &headline, const String &status, int y, int textSize, const Palette &palette) {
+  String value = cleanLabel(headline, 24);
+  int16_t x1;
+  int16_t y1;
+  uint16_t w;
+  uint16_t h;
+
+  gfx->setTextSize(textSize);
+  gfx->setTextColor(palette.fg, palette.bg);
+  gfx->getTextBounds(value, 0, y, &x1, &y1, &w, &h);
+
+  while (textSize > 1 && int(w) + STATUS_INDICATOR_W + STATUS_INDICATOR_GAP > LCD_WIDTH - 12) {
+    textSize--;
+    gfx->setTextSize(textSize);
+    gfx->getTextBounds(value, 0, y, &x1, &y1, &w, &h);
+  }
+
+  int totalW = STATUS_INDICATOR_W + STATUS_INDICATOR_GAP + int(w);
+  int left = max(0, (LCD_WIDTH - totalW) / 2);
+  int iconCx = left + STATUS_INDICATOR_W / 2;
+  int iconCy = y + max(int(h), textSize * 8) / 2;
+  int textX = left + STATUS_INDICATOR_W + STATUS_INDICATOR_GAP;
+
+  currentIndicatorX = iconCx;
+  currentIndicatorY = iconCy;
+  drawStatusIndicatorAt(status, palette, iconCx, iconCy);
+
+  gfx->setCursor(textX, y);
+  gfx->print(value);
 }
 
 static void drawMetaPanel(const String &project, const String &branch, const String &newState, const Palette &palette) {
@@ -425,8 +525,8 @@ static void drawDoneControls(const Palette &palette) {
 
   // Chevrons centered in the strip; dim to panel when nav direction is unavailable
   const int chevronY = top + height / 2;
-  bool canPrev = doneCount > 1 && historyOffset > 0;
-  bool canNext = doneCount > 1 && historyOffset < doneCount - 1;
+  bool canPrev = sessionCount > 1 && sessionOffset > 0;
+  bool canNext = sessionCount > 1 && sessionOffset < sessionCount - 1;
   drawChevron(60, chevronY, 12, -1, canPrev ? palette.accent : palette.panel);
   drawChevron(LCD_WIDTH - 60, chevronY, 12, +1, canNext ? palette.accent : palette.panel);
 }
@@ -463,18 +563,18 @@ static void render(const String &newState, const String &label, const String &pr
   gfx->fillScreen(palette.bg);
   drawStatusBands(palette);
 
-  // History counter sits subtly top-right; small + soft, not loud
-  if (newState == "done" && doneCount > 0) {
-    String counter = String(historyOffset + 1) + " / " + String(doneCount);
+  // Session counter sits subtly top-right; small + soft, not loud
+  if (sessionCount > 0) {
+    String counter = String(sessionOffset + 1) + " / " + String(sessionCount);
     rightText(counter, 14, 1, palette.soft, palette.bg);
   }
 
   drawProviderLogo(label, LCD_WIDTH / 2, LOGO_CY, LOGO_R, palette);
   centeredText(label, LABEL_Y, 2, palette.soft, palette.bg);
-  centeredText(headline, HEADLINE_Y, newState == "done" ? 4 : 3, palette.fg, palette.bg);
+  drawHeadlineWithIndicator(headline, newState, HEADLINE_Y, newState == "done" ? 4 : 3, palette);
   drawMetaPanel(project, branch, newState, palette);
 
-  if (newState == "done" && doneCount > 0) {
+  if (sessionCount > 0) {
     drawDoneControls(palette);
   } else {
     // Slim footer accent — was a chunky 20px stripe, now a refined hairline + thin band
@@ -482,14 +582,14 @@ static void render(const String &newState, const String &label, const String &pr
   }
 }
 
-static void showDoneHistory(int offset) {
-  if (doneCount <= 0) {
+static void showSession(int offset) {
+  if (sessionCount <= 0) {
     return;
   }
 
-  historyOffset = constrain(offset, 0, doneCount - 1);
-  DoneEntry &entry = doneHistory[historyOffset];
-  state = "done";
+  sessionOffset = constrain(offset, 0, sessionCount - 1);
+  SessionEntry &entry = sessions[sessionOffset];
+  state = entry.status;
   agent = entry.agent;
   projectFolder = entry.project;
   branchName = entry.branch;
@@ -497,17 +597,39 @@ static void showDoneHistory(int offset) {
   render(state, agent, projectFolder, branchName);
 }
 
-static void pushDoneHistory(const String &entryAgent, const String &entryProject, const String &entryBranch, const String &entryFocus) {
-  int last = min(doneCount, DONE_HISTORY_LIMIT - 1);
-  for (int i = last; i > 0; --i) {
-    doneHistory[i] = doneHistory[i - 1];
+static bool sameSession(const SessionEntry &entry, const String &entryAgent, const String &entryProject, const String &entryBranch, const String &entryContext) {
+  if (entry.context.length() || entryContext.length()) {
+    return entry.agent == entryAgent && entry.context == entryContext;
+  }
+  return entry.agent == entryAgent && entry.project == entryProject && entry.branch == entryBranch;
+}
+
+static void upsertSession(const String &entryStatus, const String &entryAgent, const String &entryProject, const String &entryBranch, const String &entryContext, const String &entryFocus) {
+  int existing = -1;
+  for (int i = 0; i < sessionCount; ++i) {
+    if (sameSession(sessions[i], entryAgent, entryProject, entryBranch, entryContext)) {
+      existing = i;
+      break;
+    }
   }
 
-  doneHistory[0] = {entryAgent, entryProject, entryBranch, entryFocus};
-  if (doneCount < DONE_HISTORY_LIMIT) {
-    doneCount++;
+  SessionEntry next = {entryStatus, entryAgent, entryProject, entryBranch, entryContext, entryFocus};
+  int last = min(sessionCount, SESSION_LIMIT - 1);
+  if (existing >= 0) {
+    for (int i = existing; i > 0; --i) {
+      sessions[i] = sessions[i - 1];
+    }
+  } else {
+    for (int i = last; i > 0; --i) {
+      sessions[i] = sessions[i - 1];
+    }
+    if (sessionCount < SESSION_LIMIT) {
+      sessionCount++;
+    }
   }
-  historyOffset = 0;
+
+  sessions[0] = next;
+  sessionOffset = 0;
 }
 
 static void historyTone(bool moved) {
@@ -515,23 +637,24 @@ static void historyTone(bool moved) {
   tone(BUZZER, moved ? 1397 : 440, moved ? 35 : 55);
 }
 
-static bool moveDoneHistory(int direction) {
-  if (state != "done" || doneCount <= 0) {
+static bool moveSessionHistory(int direction) {
+  if (sessionCount <= 0) {
     return false;
   }
 
-  int nextOffset = historyOffset + direction;
-  if (nextOffset < 0 || nextOffset >= doneCount) {
+  int nextOffset = sessionOffset + direction;
+  if (nextOffset < 0 || nextOffset >= sessionCount) {
     historyTone(false);
     return true;
   }
 
-  showDoneHistory(nextOffset);
+  showSession(nextOffset);
   historyTone(true);
   BUDDY_SERIAL.printf(
-      "buddy: history %d/%d %s %s %s\n",
-      historyOffset + 1,
-      doneCount,
+      "buddy: session %d/%d %s %s %s %s\n",
+      sessionOffset + 1,
+      sessionCount,
+      state.c_str(),
       agent.c_str(),
       projectFolder.c_str(),
       branchName.c_str());
@@ -549,20 +672,20 @@ static bool handleSwipeGesture(uint8_t gesture, int16_t dx, int16_t dy, int16_t 
   }
 
   if (gesture == GESTURE_SWIPE_LEFT) {
-    return moveDoneHistory(1);
+    return moveSessionHistory(1);
   }
   if (gesture == GESTURE_SWIPE_RIGHT) {
-    return moveDoneHistory(-1);
+    return moveSessionHistory(-1);
   }
 
   if (abs(dx) >= TOUCH_SWIPE_MIN_PX && abs(dx) > abs(dy)) {
-    return moveDoneHistory(dx < 0 ? 1 : -1);
+    return moveSessionHistory(dx < 0 ? 1 : -1);
   }
 
   return false;
 }
 
-static void focusCurrentDone() {
+static void focusCurrentSession() {
   touchFeedback();
   if (!muted) {
     tone(BUZZER, 1976, 60);
@@ -573,8 +696,8 @@ static void focusCurrentDone() {
   BUDDY_SERIAL.flush();
 }
 
-static bool handleDoneTap(int16_t x, int16_t y) {
-  if (state != "done") {
+static bool handleSessionTap(int16_t x, int16_t y) {
+  if (sessionCount <= 0) {
     BUDDY_SERIAL.printf("buddy: touch ignored %s %d %d\n", state.c_str(), x, y);
     BUDDY_SERIAL.flush();
     return true;
@@ -583,13 +706,13 @@ static bool handleDoneTap(int16_t x, int16_t y) {
   if (isDoneNavZone(y)) {
     if (x < DONE_NAV_MID) {
       // Left "<" → previous entry (back toward 1/N, the newest)
-      return moveDoneHistory(-1);
+      return moveSessionHistory(-1);
     }
     // Right ">" → next entry (advance 1 → 2 → 3, toward older)
-    return moveDoneHistory(1);
+    return moveSessionHistory(1);
   }
 
-  focusCurrentDone();
+  focusCurrentSession();
   return true;
 }
 
@@ -608,9 +731,9 @@ static void signalState(String newState, String label) {
   branchName = nextBranch;
   focusPayload = nextFocusPayload;
 
-  if (state == "done") {
-    pushDoneHistory(agent, projectFolder, branchName, focusPayload);
-    showDoneHistory(0);
+  if (isCodexProvider(agent) || isClaudeProvider(agent) || isPiProvider(agent)) {
+    upsertSession(state, agent, projectFolder, branchName, nextContextId, focusPayload);
+    showSession(0);
   } else {
     render(state, agent, projectFolder, branchName);
   }
@@ -706,8 +829,8 @@ static void clearOpeningToast() {
   }
 
   openingToast = false;
-  if (state == "done" && doneCount > 0) {
-    showDoneHistory(historyOffset);
+  if (sessionCount > 0) {
+    showSession(sessionOffset);
   } else {
     render(state, agent, projectFolder, branchName);
   }
@@ -723,7 +846,7 @@ static void handleTouch() {
     if (touchActive) {
       int16_t dx = touchLastX - touchStartX;
       int16_t dy = touchLastY - touchStartY;
-      if (!touchHandled && state == "done") {
+      if (!touchHandled && sessionCount > 0) {
         touchHandled = handleSwipeGesture(0, dx, dy, touchStartY);
       }
 
@@ -735,7 +858,7 @@ static void handleTouch() {
       if (tap && now - lastTouchMs >= TOUCH_TAP_DEBOUNCE_MS) {
         lastTouchMs = now;
 
-        handleDoneTap(touchLastX, touchLastY);
+        handleSessionTap(touchLastX, touchLastY);
       }
     }
 
@@ -755,7 +878,7 @@ static void handleTouch() {
   touchLastX = touchX;
   touchLastY = touchY;
 
-  if (!touchHandled && state == "done") {
+  if (!touchHandled && sessionCount > 0) {
     int16_t dx = touchLastX - touchStartX;
     int16_t dy = touchLastY - touchStartY;
     touchHandled = handleSwipeGesture(gesture, dx, dy, touchStartY);
@@ -782,6 +905,11 @@ static void handleLine(String input) {
   } else if (command == "done" || command == "finish" || command == "finished" ||
              command == "success" || command == "ok") {
     signalState("done", label);
+  } else if (command == "approval" || command == "approve" || command == "waiting" ||
+             command == "wait" || command == "needs-approval" || command == "needs_approval") {
+    signalState("approval", label);
+  } else if (command == "question" || command == "ask" || command == "input") {
+    signalState("question", label);
   } else if (command == "error" || command == "fail" || command == "failed") {
     signalState("error", label);
   } else if (command == "ping" || command == "test") {
@@ -793,6 +921,20 @@ static void handleLine(String input) {
   }
 
   BUDDY_SERIAL.flush();
+}
+
+static void animateStatusIndicator() {
+  if (sessionCount <= 0 || openingToast || millis() - lastIndicator < 360) {
+    return;
+  }
+
+  lastIndicator = millis();
+  indicatorFrame = (indicatorFrame + 1) % 6;
+  String headline;
+  Palette palette = statePalette(state, agent, headline);
+  if (currentIndicatorX > 0 && currentIndicatorY > 0) {
+    drawStatusIndicatorAt(state, palette, currentIndicatorX, currentIndicatorY);
+  }
 }
 
 void setup() {
@@ -857,5 +999,6 @@ void loop() {
 
   handleTouch();
   clearOpeningToast();
+  animateStatusIndicator();
   delay(20);
 }

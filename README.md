@@ -27,6 +27,8 @@ Once flashed, send status over USB serial:
 ```sh
 python3 tools/buddy_signal.py busy codex
 python3 tools/buddy_signal.py done codex
+python3 tools/buddy_signal.py approval codex
+python3 tools/buddy_signal.py question claude
 python3 tools/buddy_signal.py error pi
 python3 tools/buddy_signal.py ping claude
 python3 tools/buddy_signal.py idle
@@ -36,6 +38,8 @@ For agent notifications with project context, prefer `buddy_notify.py`:
 
 ```sh
 python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
+python3 tools/buddy_notify.py approval --agent codex --cwd "$PWD"
+python3 tools/buddy_notify.py question --agent claude --cwd "$PWD"
 python3 tools/buddy_notify.py error --agent claude --cwd "$PWD"
 python3 tools/buddy_notify.py ping --agent pi --cwd "$PWD"
 ```
@@ -43,8 +47,10 @@ python3 tools/buddy_notify.py ping --agent pi --cwd "$PWD"
 That sends a structured payload:
 
 ```text
-done codex|ProjectFolder|branch-name
+done codex|ProjectFolder|branch-name|focus-key
 ```
+
+The optional fourth field is a stable focus key. The automation scripts add it so multiple sessions in the same project and branch stay separate on Buddy and tap back to the right Mac session.
 
 Set a port explicitly if needed:
 
@@ -54,13 +60,13 @@ BUDDY_PORT=/dev/cu.usbmodem101 python3 tools/buddy_notify.py done --agent codex 
 
 ## Automation
 
-Codex Desktop is handled by a LaunchAgent that tails `~/.codex/sessions` and sends `done` when a Codex turn writes `task_complete`:
+Codex Desktop is handled by a LaunchAgent that tails `~/.codex/sessions`. It sends `busy` on `task_started`, `done` on normal `task_complete`, `question` when a completed turn appears to be asking for user input, and `approval` for explicit suggested action requests. Each Codex session log gets its own focus key:
 
 ```sh
 launchctl print gui/$(id -u)/com.tom.buddy.codex-watch
 ```
 
-Claude and Pi are handled by a second LaunchAgent that tails their local session JSONL logs:
+Claude and Pi are handled by a second LaunchAgent that tails their local session JSONL logs. It sends `busy` while tool-use turns are active, `done` for normal final assistant turns, `approval` when a turn asks for permission, `question` for final assistant turns that appear to ask for user input, and `error` for failed/aborted Pi turns. When a Ghostty wrapper started the agent, the watcher reuses that terminal's focus key:
 
 ```sh
 launchctl print gui/$(id -u)/com.tom.buddy.agent-watch
@@ -80,7 +86,7 @@ When Buddy is showing `DONE`, tap the display to activate the matching Mac app:
 - Ghostty-launched `codex`, `claude`, and `pi` sessions activate `Ghostty`.
 - The terminal wrapper records the active Ghostty window/tab/terminal ids when an agent starts, so the bridge can select the exact tab on completion. It also keeps the Ghostty title useful as a fallback.
 
-Buddy keeps the last 25 `DONE` messages on the device. Everything above the bottom control strip opens the completion currently shown. The bottom strip is a tall two-zone target for finger-friendly navigation: left half is `<`, right half is `>`. Horizontal swipes only count when they start in that bottom strip. The `1/25` style marker and bottom progress rail show where you are.
+Buddy keeps the last 25 Codex, Claude, and Pi sessions on the device, not just completed turns. A session can be `WORKING`, `DONE`, `APPROVAL`, `QUESTION`, or `ERROR`. Everything above the bottom control strip opens the session currently shown. The bottom strip is a tall two-zone target for finger-friendly navigation: left half is `<`, right half is `>`. Horizontal swipes only count when they start in that bottom strip. The `1 / 25` style marker shows where you are.
 
 The display uses provider-themed palettes and static firmware-drawn marks:
 
@@ -89,7 +95,7 @@ The display uses provider-themed palettes and static firmware-drawn marks:
 - `pi` or `raspberry`: Pi terminal-style dark surface, cyan accents, and the block mark from the Pi press kit.
 - Anything else: Buddy cyan on dark.
 
-The `OPENING MAC` banner after a tap is a short toast; it returns to the selected `DONE` message automatically.
+The `OPENING MAC` banner after a tap is a short toast; it returns to the selected session automatically.
 
 Buddy is quiet by default. Send `unmute` manually if you want sounds for a debugging session.
 
@@ -97,9 +103,9 @@ macOS can activate apps without extra permission. Ghostty tab selection uses Gho
 
 Ghostty shells source `~/.config/buddy/agent-hooks.zsh`. The hook wraps:
 
-- `codex`: sends `busy` on start; the Codex watcher sends `done` per completed turn.
-- `claude`: sends `busy` on start; the agent watcher sends `done` per completed turn, and the wrapper still sends `error` on failed process exit.
-- `pi`: sends `busy` on start; the agent watcher sends `done` per completed turn, and the wrapper still sends `error` on failed process exit.
+- `codex`: sends `busy` on start; the Codex watcher sends `done`, `approval`, `question`, or `error` per observed turn.
+- `claude`: sends `busy` on start; the agent watcher sends `busy`, `done`, `approval`, or `question` per observed turn, and the wrapper still sends `error` on failed process exit.
+- `pi`: sends `busy` on start; the agent watcher sends `busy`, `done`, `approval`, `question`, or `error` per observed turn, and the wrapper still sends `error` on failed process exit.
 
 Disable the shell hooks for one command with:
 

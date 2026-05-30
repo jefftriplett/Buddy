@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -16,9 +17,39 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 NOTIFY = ROOT / "tools" / "buddy_notify.py"
 DEFAULT_STATE = Path.home() / ".local" / "state" / "buddy" / "agent-watch.json"
+DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
+TERMINAL_SOURCES = {"ghostty", "shell"}
 WATCHES = (
     ("claude", Path.home() / ".claude" / "projects"),
     ("pi", Path.home() / ".pi" / "agent" / "sessions"),
+)
+QUESTION_STARTS = (
+    "which ",
+    "what ",
+    "should ",
+    "do you ",
+    "can you ",
+    "would you ",
+    "could you ",
+    "tell me ",
+    "did you mean ",
+)
+APPROVAL_PHRASES = (
+    "waiting for approval",
+    "waiting for your approval",
+    "needs approval",
+    "needs your approval",
+    "requires approval",
+    "requires your approval",
+    "please approve",
+    "approve this",
+)
+APPROVAL_TOOL_HINTS = (
+    "approval",
+    "approve",
+    "permission",
+    "confirm",
+    "confirmation",
 )
 
 
@@ -26,7 +57,7 @@ def load_state(path: Path) -> dict[str, Any]:
     try:
         return json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
-        return {"files": {}, "file_cwd": {}, "file_branch": {}, "seen": []}
+        return {"files": {}, "file_cwd": {}, "file_branch": {}, "file_session_key": {}, "seen": []}
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
@@ -48,6 +79,72 @@ def parse_line(line: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
+
+
+def norm(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def load_context_history(path: Path = DEFAULT_CONTEXT_STATE) -> list[dict[str, Any]]:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(value, dict):
+        return []
+    history = value.get("history", [])
+    return [entry for entry in history if isinstance(entry, dict)]
+
+
+def short_key(prefix: str, value: str) -> str:
+    digest = hashlib.sha1(value.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{prefix}:{digest}"
+
+
+def fallback_session_key(agent: str, path: Path) -> str:
+    prefix = "cl" if agent == "claude" else "pi"
+    return short_key(prefix, f"{agent}:{path}")
+
+
+def match_terminal_session_key(agent: str, cwd: str, state: dict[str, Any]) -> str:
+    if not cwd:
+        return ""
+
+    assigned = {
+        value
+        for value in state.setdefault("file_session_key", {}).values()
+        if isinstance(value, str) and value
+    }
+    first_match = ""
+    for entry in reversed(load_context_history()):
+        if str(entry.get("source", "")) not in TERMINAL_SOURCES:
+            continue
+        if norm(str(entry.get("agent", ""))) != norm(agent):
+            continue
+        if str(entry.get("cwd", "")) != cwd:
+            continue
+
+        session_key = str(entry.get("session_key") or entry.get("focus_id") or "")
+        if not session_key:
+            continue
+        if not first_match:
+            first_match = session_key
+        if session_key not in assigned:
+            return session_key
+
+    return first_match
+
+
+def session_key_for_file(agent: str, path: Path, cwd: str, state: dict[str, Any]) -> str:
+    key = f"{agent}:{path}"
+    file_session_key = state.setdefault("file_session_key", {})
+    existing = file_session_key.get(key)
+    if isinstance(existing, str) and existing:
+        return existing
+
+    session_key = match_terminal_session_key(agent, cwd, state) or fallback_session_key(agent, path)
+    file_session_key[key] = session_key
+    return session_key
 
 
 def remember_context(agent: str, path: Path, state: dict[str, Any], record: dict[str, Any]) -> None:
@@ -94,17 +191,19 @@ def mark_existing_files_at_eof(state: dict[str, Any]) -> None:
             files[f"{agent}:{path}"] = {"offset": stat.st_size, "inode": stat.st_ino}
 
 
-def notify_done(agent: str, cwd: str, branch: str, debug: bool) -> None:
+def notify_status(agent: str, status: str, cwd: str, branch: str, session_key: str, debug: bool) -> None:
     command = [
         sys.executable,
         str(NOTIFY),
-        "done",
+        status,
         "--agent",
         agent,
         "--cwd",
         cwd,
         "--source",
         "agent-watch",
+        "--session-key",
+        session_key,
         "--quiet",
     ]
     if branch:
@@ -125,6 +224,55 @@ def notify_done(agent: str, cwd: str, branch: str, debug: bool) -> None:
         print(f"buddy-agent-watch: notify failed: {exc}", flush=True)
 
 
+def looks_like_question(text: str) -> bool:
+    stripped = " ".join(text.strip().split())
+    if not stripped:
+        return False
+    lowered = stripped.lower()
+    return stripped.endswith("?") or any(lowered.startswith(prefix) for prefix in QUESTION_STARTS)
+
+
+def looks_like_approval(text: str) -> bool:
+    lowered = " ".join(text.strip().lower().split())
+    return bool(lowered and any(phrase in lowered for phrase in APPROVAL_PHRASES))
+
+
+def content_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    pieces = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            pieces.append(part["text"])
+    return "\n".join(pieces)
+
+
+def tool_use_names(message: dict[str, Any]) -> list[str]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    names = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "tool_use" and isinstance(part.get("name"), str):
+            names.append(part["name"])
+    return names
+
+
+def has_tool_use(message: dict[str, Any], tool_name: str) -> bool:
+    return tool_name in tool_use_names(message)
+
+
+def has_approval_tool_use(message: dict[str, Any]) -> bool:
+    for name in tool_use_names(message):
+        lowered = name.lower()
+        if any(hint in lowered for hint in APPROVAL_TOOL_HINTS):
+            return True
+    return False
+
+
 def claude_completion_id(record: dict[str, Any]) -> str:
     message = record.get("message")
     if not isinstance(message, dict):
@@ -136,16 +284,33 @@ def claude_completion_id(record: dict[str, Any]) -> str:
     )
 
 
-def is_claude_done(record: dict[str, Any]) -> tuple[bool, str]:
+def final_text_status(message: dict[str, Any]) -> str:
+    text = content_text(message)
+    if looks_like_approval(text):
+        return "approval"
+    if looks_like_question(text):
+        return "question"
+    return "done"
+
+
+def claude_status(record: dict[str, Any]) -> tuple[str, str]:
     if record.get("type") != "assistant" or record.get("isSidechain"):
-        return False, ""
+        return "", ""
     message = record.get("message")
-    if not isinstance(message, dict):
-        return False, ""
-    if message.get("role") != "assistant" or message.get("stop_reason") != "end_turn":
-        return False, ""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return "", ""
+
     completion_id = claude_completion_id(record)
-    return bool(completion_id), completion_id
+    stop_reason = message.get("stop_reason")
+    if has_tool_use(message, "AskUserQuestion"):
+        return "question", completion_id
+    if has_approval_tool_use(message):
+        return "approval", completion_id
+    if stop_reason == "tool_use":
+        return "busy", completion_id
+    if stop_reason in {"end_turn", "stop_sequence"}:
+        return final_text_status(message), completion_id
+    return "", ""
 
 
 def pi_completion_id(record: dict[str, Any]) -> str:
@@ -158,34 +323,42 @@ def pi_completion_id(record: dict[str, Any]) -> str:
     )
 
 
-def is_pi_done(record: dict[str, Any]) -> tuple[bool, str]:
+def pi_status(record: dict[str, Any]) -> tuple[str, str]:
     if record.get("type") != "message":
-        return False, ""
+        return "", ""
     message = record.get("message")
-    if not isinstance(message, dict):
-        return False, ""
-    if message.get("role") != "assistant" or message.get("stopReason") != "stop":
-        return False, ""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return "", ""
+
     completion_id = pi_completion_id(record)
-    return bool(completion_id), completion_id
+    stop_reason = message.get("stopReason")
+    if stop_reason == "toolUse":
+        if has_approval_tool_use(message):
+            return "approval", completion_id or str(record.get("id") or "")
+        return "busy", completion_id or str(record.get("id") or "")
+    if stop_reason == "stop":
+        return final_text_status(message), completion_id
+    if stop_reason in {"error", "aborted"}:
+        return "error", completion_id or str(record.get("id") or "")
+    return "", ""
 
 
 def process_record(agent: str, path: Path, record: dict[str, Any], state: dict[str, Any], debug: bool) -> bool:
     remember_context(agent, path, state, record)
 
     if agent == "claude":
-        done, completion_id = is_claude_done(record)
+        status, completion_id = claude_status(record)
     elif agent == "pi":
-        done, completion_id = is_pi_done(record)
+        status, completion_id = pi_status(record)
     else:
-        done, completion_id = False, ""
+        status, completion_id = "", ""
 
-    if not done:
+    if not status:
         return False
 
-    seen_key = f"{agent}:{completion_id}"
+    seen_key = f"{agent}:{status}:{completion_id}"
     seen = state.setdefault("seen", [])
-    if seen_key in seen:
+    if completion_id and seen_key in seen:
         return False
 
     file_key = f"{agent}:{path}"
@@ -194,8 +367,10 @@ def process_record(agent: str, path: Path, record: dict[str, Any], state: dict[s
     if not cwd:
         cwd = str(Path.home())
 
-    notify_done(agent, cwd, branch, debug)
-    seen.append(seen_key)
+    session_key = session_key_for_file(agent, path, cwd, state)
+    notify_status(agent, status, cwd, branch, session_key, debug)
+    if completion_id:
+        seen.append(seen_key)
     return True
 
 

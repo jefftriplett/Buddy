@@ -84,7 +84,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "status",
-        choices=("idle", "busy", "done", "error", "ping", "mute", "unmute"),
+        choices=("idle", "busy", "done", "approval", "waiting", "question", "error", "ping", "mute", "unmute"),
         help="Status to show on the Buddy board.",
     )
     parser.add_argument("agent", nargs="*", help="Optional label, such as codex or pi.")
