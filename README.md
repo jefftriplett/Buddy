@@ -1,0 +1,156 @@
+# Buddy ESP32 Signal
+
+This folder turns the attached Waveshare ESP32-S3-Touch-LCD-1.69 into a small USB-controlled signal for local agents and scripts.
+
+## Hardware Found
+
+- USB serial port: usually `/dev/cu.usbmodem101` or another `/dev/cu.usbmodem*`
+- Chip: ESP32-S3, native USB Serial/JTAG
+- MAC: `dc:b4:d9:23:17:94`
+- Board app identified the hardware as `ESP32-S3-Touch-LCD-1.69`
+- Flash: 16 MB
+- Display: ST7789V2, 240x280
+- Buzzer: GPIO42
+- Backlight: GPIO15
+- Power latch: SYS_EN GPIO41 on new boards, GPIO35 on old boards
+
+The original factory image is backed up at:
+
+```sh
+backups/esp32s3-touch-lcd-1.69-factory-2026-05-29.bin
+```
+
+## Commands
+
+Once flashed, send status over USB serial:
+
+```sh
+python3 tools/buddy_signal.py busy codex
+python3 tools/buddy_signal.py done codex
+python3 tools/buddy_signal.py error pi
+python3 tools/buddy_signal.py ping claude
+python3 tools/buddy_signal.py idle
+```
+
+For agent notifications with project context, prefer `buddy_notify.py`:
+
+```sh
+python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
+python3 tools/buddy_notify.py error --agent claude --cwd "$PWD"
+python3 tools/buddy_notify.py ping --agent pi --cwd "$PWD"
+```
+
+That sends a structured payload:
+
+```text
+done codex|ProjectFolder|branch-name
+```
+
+Set a port explicitly if needed:
+
+```sh
+BUDDY_PORT=/dev/cu.usbmodem101 python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
+```
+
+## Automation
+
+Codex Desktop is handled by a LaunchAgent that tails `~/.codex/sessions` and sends `done` when a Codex turn writes `task_complete`:
+
+```sh
+launchctl print gui/$(id -u)/com.tom.buddy.codex-watch
+```
+
+Claude and Pi are handled by a second LaunchAgent that tails their local session JSONL logs:
+
+```sh
+launchctl print gui/$(id -u)/com.tom.buddy.agent-watch
+```
+
+Touch-to-focus is handled by a third LaunchAgent that listens for `focus ...` events from the ESP32 touchscreen:
+
+```sh
+launchctl print gui/$(id -u)/com.tom.buddy.touch-bridge
+```
+
+Copies of the LaunchAgent definitions are kept in `launchd/`; the active copies live in `~/Library/LaunchAgents/`.
+
+When Buddy is showing `DONE`, tap the display to activate the matching Mac app:
+
+- Codex Desktop turns activate `Codex`.
+- Ghostty-launched `codex`, `claude`, and `pi` sessions activate `Ghostty`.
+- The terminal wrapper sets the Ghostty window title to `Buddy AGENT Project branch` while an agent is running, so the bridge can raise the matching window/tab when macOS Accessibility allows it.
+
+macOS can activate apps without extra permission. Raising an exact Ghostty/Codex window through System Events needs Accessibility permission for `/usr/bin/osascript` in System Settings -> Privacy & Security -> Accessibility.
+
+Ghostty shells source `~/.config/buddy/agent-hooks.zsh`. The hook wraps:
+
+- `codex`: sends `busy` on start; the Codex watcher sends `done` per completed turn.
+- `claude`: sends `busy` on start; the agent watcher sends `done` per completed turn, and the wrapper still sends `error` on failed process exit.
+- `pi`: sends `busy` on start; the agent watcher sends `done` per completed turn, and the wrapper still sends `error` on failed process exit.
+
+Disable the shell hooks for one command with:
+
+```sh
+BUDDY_DISABLE=1 claude
+```
+
+## Manual Hook Shape
+
+Wrap a long job like this:
+
+```sh
+python3 tools/buddy_notify.py busy --agent codex --cwd "$PWD"
+if your_long_command_here; then
+  python3 tools/buddy_notify.py done --agent codex --cwd "$PWD"
+else
+  python3 tools/buddy_notify.py error --agent codex --cwd "$PWD"
+fi
+```
+
+## Development
+
+The working firmware is native Arduino/PlatformIO, because the Waveshare power latch needs to be asserted early during boot.
+
+Use a virtualenv with:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements.txt
+```
+
+Build and flash the native firmware:
+
+```sh
+make PIO=.venv/bin/platformio build
+make PIO=.venv/bin/platformio PORT=/dev/cu.usbmodem101 flash
+```
+
+If the touch bridge is holding the serial device while you flash, stop it first:
+
+```sh
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.tom.buddy.touch-bridge.plist
+```
+
+If the board is not already running a healthy firmware, enter forced download mode before flashing:
+
+1. Unplug USB.
+2. Hold `BOOT`.
+3. Plug USB back in.
+4. Hold `PWR/Key2` until flashing starts.
+5. Release `BOOT`; keep `PWR/Key2` held until the upload finishes.
+
+The old MicroPython experiment is left in `device/main.py`, but native firmware in `src/main.cpp` is the reliable path for this board.
+
+Flash MicroPython manually, only if needed:
+
+```sh
+make PY=.venv/bin/python PORT=/dev/cu.usbmodem101 flash-micropython
+make PY=.venv/bin/python PORT=/dev/cu.usbmodem101 upload-micropython
+```
+
+Restore the original factory firmware:
+
+```sh
+make PY=.venv/bin/python PORT=/dev/cu.usbmodem101 restore
+```

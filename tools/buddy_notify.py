@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Send Buddy a status with agent, project folder, and branch context."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import buddy_signal
+
+
+STATUSES = ("idle", "busy", "done", "error", "ping", "mute", "unmute")
+DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
+GIT_CANDIDATES = (
+    os.environ.get("GIT"),
+    "/opt/homebrew/bin/git",
+    "/usr/local/bin/git",
+    "/usr/bin/git",
+    "git",
+)
+
+
+def git_bin() -> str:
+    for candidate in GIT_CANDIDATES:
+        if not candidate:
+            continue
+        if "/" not in candidate or Path(candidate).exists():
+            return candidate
+    return "git"
+
+
+def git_value(cwd: Path, *args: str) -> str:
+    try:
+        result = subprocess.run(
+            (git_bin(), "-C", str(cwd), *args),
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+    if result.returncode != 0:
+        return ""
+    return result.stdout.strip()
+
+
+def project_for(cwd: Path) -> str:
+    top_level = git_value(cwd, "rev-parse", "--show-toplevel")
+    if top_level:
+        return Path(top_level).name
+    return cwd.resolve().name or "project"
+
+
+def branch_for(cwd: Path) -> str:
+    branch = git_value(cwd, "branch", "--show-current")
+    if branch:
+        return branch
+
+    short_sha = git_value(cwd, "rev-parse", "--short", "HEAD")
+    if short_sha:
+        return f"detached:{short_sha}"
+
+    return "no-git"
+
+
+def clean_part(value: str) -> str:
+    return " ".join(value.replace("|", "-").split())
+
+
+def load_context(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"history": []}
+    return value if isinstance(value, dict) else {"history": []}
+
+
+def write_context(path: Path, context: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(context, sort_keys=True))
+    tmp.replace(path)
+
+
+def record_context(
+    *,
+    status: str,
+    agent: str,
+    cwd: str,
+    project: str,
+    branch: str,
+    source: str,
+    app: str,
+    tty: str,
+    path: Path,
+) -> None:
+    entry = {
+        "status": status,
+        "agent": agent,
+        "cwd": cwd,
+        "project": project,
+        "branch": branch,
+        "source": source,
+        "app": app,
+        "tty": tty,
+        "ts": time.time(),
+    }
+
+    context = load_context(path)
+    history = context.setdefault("history", [])
+    history.append(entry)
+    del history[:-300]
+    context["last"] = entry
+    write_context(path, context)
+
+
+def send_line(status: str, payload: str, args: argparse.Namespace) -> str:
+    port = buddy_signal.find_port(args.port)
+    line = status if not payload else f"{status} {payload}"
+    wire = (line + "\n").encode("utf-8")
+
+    prefer_posix = platform.system() == "Darwin" and port.startswith("/dev/cu.")
+    if prefer_posix:
+        buddy_signal.send_with_posix(port, args.baud, wire)
+    elif not buddy_signal.send_with_pyserial(port, args.baud, wire, args.timeout):
+        buddy_signal.send_with_posix(port, args.baud, wire)
+
+    return f"sent to {port}: {line}"
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("status", choices=STATUSES)
+    parser.add_argument("agent_pos", nargs="?", help="Agent label, such as codex, claude, or pi.")
+    parser.add_argument("--agent", dest="agent_opt", help="Agent label.")
+    parser.add_argument("--cwd", default=os.getcwd(), help="Project working directory.")
+    parser.add_argument("--project", help="Project folder name. Defaults to git root basename.")
+    parser.add_argument("--branch", help="Branch name. Defaults to git branch for --cwd.")
+    parser.add_argument("--source", default=os.environ.get("BUDDY_SOURCE", ""), help="Where the notification came from.")
+    parser.add_argument("--app", default=os.environ.get("BUDDY_APP", ""), help="Preferred Mac app to focus.")
+    parser.add_argument("--tty", default=os.environ.get("BUDDY_TTY", ""), help="TTY/window hint for terminal agents.")
+    parser.add_argument("--context-state", type=Path, default=DEFAULT_CONTEXT_STATE)
+    parser.add_argument("--no-record", action="store_true", help="Do not update the Buddy focus context state.")
+    parser.add_argument("--port", help="Serial port. Defaults to BUDDY_PORT or auto-detect.")
+    parser.add_argument("--baud", type=int, default=buddy_signal.DEFAULT_BAUD)
+    parser.add_argument("--timeout", type=float, default=1.0)
+    parser.add_argument("--dry-run", action="store_true", help="Print the payload without serial I/O.")
+    parser.add_argument("--quiet", action="store_true", help="Do not print success output.")
+    args = parser.parse_args(argv)
+
+    if args.status in {"mute", "unmute"}:
+        payload = ""
+        cwd = Path(args.cwd).expanduser()
+        agent = ""
+        project = ""
+        branch = ""
+    else:
+        cwd = Path(args.cwd).expanduser()
+        agent = clean_part(args.agent_opt or args.agent_pos or os.environ.get("BUDDY_AGENT", "agent"))
+        project = clean_part(args.project or project_for(cwd))
+        branch = clean_part(args.branch or branch_for(cwd))
+        payload = f"{agent}|{project}|{branch}"
+
+    if args.dry_run:
+        print(args.status if not payload else f"{args.status} {payload}")
+        return 0
+
+    try:
+        message = send_line(args.status, payload, args)
+    except SystemExit as exc:
+        raise
+    except Exception as exc:
+        print(f"buddy notify failed: {exc}", file=sys.stderr)
+        return 1
+
+    if not args.quiet:
+        print(message)
+
+    if payload and not args.no_record:
+        record_context(
+            status=args.status,
+            agent=agent,
+            cwd=str(cwd),
+            project=project,
+            branch=branch,
+            source=clean_part(args.source or "manual").lower(),
+            app=args.app,
+            tty=args.tty,
+            path=args.context_state.expanduser(),
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
