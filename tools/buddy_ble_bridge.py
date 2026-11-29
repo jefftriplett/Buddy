@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "bleak",
+# ]
+# ///
 """Keep a persistent BLE link to Buddy and bridge it to local scripts."""
 
 from __future__ import annotations

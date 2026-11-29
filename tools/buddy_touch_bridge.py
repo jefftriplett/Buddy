@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Listen for Buddy touchscreen focus events and raise the matching Mac window."""
 
 from __future__ import annotations
@@ -6,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import select
+import shutil
 import subprocess
 import sys
 import termios
@@ -32,10 +37,12 @@ DEFAULT_CODEX_WATCH_STATE = Path.home() / ".local" / "state" / "buddy" / "codex-
 APP_IDS = {
     "Codex": "com.openai.codex",
     "Ghostty": "com.mitchellh.ghostty",
+    "cmux": "com.cmuxterm.app",
 }
 PROCESS_NAMES = {
     "Codex": "Codex",
     "Ghostty": "ghostty",
+    "cmux": "cmux",
 }
 
 
@@ -411,6 +418,96 @@ end run
     return output.startswith("raised")
 
 
+def cmux_bin() -> str:
+    candidates = [
+        os.environ.get("CMUX_CLAUDE_HOOK_CMUX_BIN", ""),
+        "/Applications/cmux.app/Contents/Resources/bin/cmux",
+        shutil.which("cmux") or "",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return ""
+
+
+def run_cmux(cmux: str, args: list[str]) -> bool:
+    env = dict(os.environ)
+    env.setdefault(
+        "CMUX_SOCKET_PATH",
+        str(Path.home() / "Library/Application Support/cmux/cmux.sock"),
+    )
+    env["CMUX_QUIET"] = "1"
+    try:
+        result = subprocess.run(
+            [cmux, *args],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"cmux {' '.join(args)} failed: {exc}")
+        return False
+    if result.returncode != 0:
+        log(f"cmux {' '.join(args)} failed: {result.stderr.strip()}")
+        return False
+    return True
+
+
+def focus_cmux(entry: dict[str, Any]) -> bool:
+    """Bring a cmux session's panel to the front via the cmux CLI socket."""
+    panel = str(entry.get("cmux_panel_id", "")).strip()
+    workspace = str(entry.get("cmux_workspace_id", "")).strip()
+    if not panel and not workspace:
+        return False
+
+    cmux = cmux_bin()
+    if not cmux:
+        log("cmux focus skipped: cmux CLI not found")
+        return False
+
+    focused = False
+    if panel:
+        # focus-panel selects the workspace and focuses the surface in one call.
+        focused = run_cmux(cmux, ["focus-panel", "--panel", panel])
+    if not focused and workspace:
+        focused = run_cmux(cmux, ["workspace", "select", "--workspace", workspace])
+    run_cmux(cmux, ["set-app-focus", "active"])
+
+    log(f"cmux focus panel={panel or '-'} workspace={workspace or '-'} ok={focused}")
+    return focused
+
+
+def front_cmux() -> bool:
+    """Bring the cmux app to the front without AppleScript/Accessibility.
+
+    Used when a tapped session has no addressable cmux pane. `open -b` and the
+    cmux socket both avoid macOS automation prompts.
+    """
+    cmux = cmux_bin()
+    if cmux:
+        run_cmux(cmux, ["set-app-focus", "active"])
+
+    try:
+        result = subprocess.run(
+            ["open", "-b", APP_IDS["cmux"]],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"front cmux failed: {exc}")
+        return False
+
+    ok = result.returncode == 0
+    log(f"no cmux pane for session; brought cmux to front ok={ok}")
+    return ok
+
+
 def focus_event(event: dict[str, str], context_path: Path) -> int:
     context = load_context(context_path)
     entry = best_context(event, context)
@@ -424,8 +521,18 @@ def focus_event(event: dict[str, str], context_path: Path) -> int:
         f"source={entry.get('source', '')}"
     )
 
+    if focus_cmux(entry):
+        return 0
+
     if app == "Codex" and open_codex_session(entry):
         activate_app(app)
+        return 0
+
+    # No addressable cmux pane for this session (e.g. launched via `mise run
+    # claude` outside cmux). On a cmux machine, bring cmux to the front instead
+    # of activating Ghostty — the Ghostty fallback opens the wrong app and needs
+    # Accessibility/Automation permission. Non-cmux machines keep the old path.
+    if app != "Codex" and cmux_bin() and front_cmux():
         return 0
 
     if not activate_app(app):

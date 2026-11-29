@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Watch Claude and Pi session logs and notify Buddy when turns complete."""
 
 from __future__ import annotations

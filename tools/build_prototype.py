@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Generate a pixel-perfect HTML prototype of the Buddy screen.
 
 Renders to an HTML5 canvas at the device's native 240×280 resolution (then

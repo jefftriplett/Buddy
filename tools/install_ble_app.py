@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Create a tiny macOS app wrapper so CoreBluetooth grants Buddy BLE access."""
 
 from __future__ import annotations

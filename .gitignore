@@ -8,3 +8,6 @@ venv/
 
 *.log
 *.err
+
+# Local device settings (BUDDY_PORT etc.)
+.envrc

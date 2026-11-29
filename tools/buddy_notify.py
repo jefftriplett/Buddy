@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "pyserial",
+# ]
+# ///
 """Send Buddy a status with agent, project folder, and branch context."""
 
 from __future__ import annotations
@@ -149,6 +155,8 @@ def record_context(
     ghostty_window_id: str,
     ghostty_tab_id: str,
     ghostty_terminal_id: str,
+    cmux_panel_id: str,
+    cmux_workspace_id: str,
     codex_session_id: str,
     codex_session_path: str,
     source: str,
@@ -174,6 +182,10 @@ def record_context(
         "tty": tty,
         "ts": time.time(),
     }
+    if cmux_panel_id:
+        entry["cmux_panel_id"] = cmux_panel_id
+    if cmux_workspace_id:
+        entry["cmux_workspace_id"] = cmux_workspace_id
     if codex_session_id:
         entry["codex_session_id"] = codex_session_id
     if codex_session_path:
@@ -233,6 +245,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--ghostty-window-id", default=os.environ.get("BUDDY_GHOSTTY_WINDOW_ID", ""))
     parser.add_argument("--ghostty-tab-id", default=os.environ.get("BUDDY_GHOSTTY_TAB_ID", ""))
     parser.add_argument("--ghostty-terminal-id", default=os.environ.get("BUDDY_GHOSTTY_TERMINAL_ID", ""))
+    parser.add_argument("--cmux-panel", default="", help="cmux panel/surface id to focus on tap.")
+    parser.add_argument("--cmux-workspace", default="", help="cmux workspace id to select on tap.")
     parser.add_argument("--codex-session-id", default=os.environ.get("BUDDY_CODEX_SESSION_ID", ""))
     parser.add_argument("--codex-session-path", default=os.environ.get("BUDDY_CODEX_SESSION_PATH", ""))
     parser.add_argument("--session-key", default=os.environ.get("BUDDY_SESSION_KEY", ""), help="Stable focus key for one agent session.")
@@ -309,6 +323,8 @@ def main(argv: list[str]) -> int:
             ghostty_tab_id=clean_part(args.ghostty_tab_id),
             ghostty_terminal_id=clean_part(args.ghostty_terminal_id),
             codex_session_id=clean_part(args.codex_session_id),
+            cmux_panel_id=clean_part(args.cmux_panel),
+            cmux_workspace_id=clean_part(args.cmux_workspace),
             codex_session_path=clean_part(args.codex_session_path),
             source=clean_part(args.source or "manual").lower(),
             app=args.app,

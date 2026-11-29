@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Watch Codex session logs and notify Buddy when a turn completes."""
 
 from __future__ import annotations

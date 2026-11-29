@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Run an agent command and notify Buddy when it finishes."""
 
 from __future__ import annotations

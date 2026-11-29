@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Shared Buddy focus/session identity helpers."""
 
 from __future__ import annotations
@@ -11,9 +15,16 @@ from typing import Any
 
 
 DEFAULT_CONTEXT_STATE = Path.home() / ".local" / "state" / "buddy" / "context.json"
-TERMINAL_SOURCES = {"ghostty", "shell"}
+TERMINAL_SOURCES = {"ghostty", "shell", "cmux"}
 TERMINAL_CONTEXT_MATCH_WINDOW_SEC = 12 * 60 * 60
-TERMINAL_ID_FIELDS = ("ghostty_window_id", "ghostty_tab_id", "ghostty_terminal_id", "tty")
+TERMINAL_ID_FIELDS = (
+    "ghostty_window_id",
+    "ghostty_tab_id",
+    "ghostty_terminal_id",
+    "cmux_panel_id",
+    "cmux_workspace_id",
+    "tty",
+)
 CODEX_SESSION_ID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 )

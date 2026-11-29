@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
 """Convert ASCII PBM (P1) files into Arduino_GFX PROGMEM bitmap arrays."""
 import sys
 from pathlib import Path

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "pyserial",
+# ]
+# ///
 """Send a status command to the Buddy ESP32 signal board."""
 
 from __future__ import annotations
@@ -52,7 +58,8 @@ def find_port(explicit: str | None = None) -> str:
     if explicit:
         return explicit
     env_port = os.environ.get("BUDDY_PORT")
-    if env_port:
+    # The port number changes on every replug, so skip a stale BUDDY_PORT.
+    if env_port and os.path.exists(env_port):
         return env_port
     for pattern in DEFAULT_PATTERNS:
         matches = sorted(glob.glob(pattern))
@@ -112,7 +119,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "status",
-        choices=("idle", "busy", "done", "approval", "waiting", "question", "error", "ping", "mute", "unmute"),
+        choices=("idle", "busy", "done", "approval", "waiting", "question", "error", "ping", "mute", "unmute", "clear", "reset"),
         help="Status to show on the Buddy board.",
     )
     parser.add_argument("agent", nargs="*", help="Optional label, such as codex or pi.")

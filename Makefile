@@ -4,7 +4,7 @@ PIO ?= platformio
 MICROPYTHON_BIN ?= firmware/ESP32_GENERIC_S3-SPIRAM_OCT-20260406-v1.28.0.bin
 FACTORY_BACKUP ?= backups/esp32s3-touch-lcd-1.69-factory-2026-05-29.bin
 
-.PHONY: build flash flash-micropython upload-micropython test busy done error idle restore
+.PHONY: build flash flash-micropython upload-micropython test busy done error idle clear restore
 
 build:
 	$(PIO) run
@@ -34,6 +34,10 @@ error:
 
 idle:
 	$(PY) tools/buddy_signal.py --port $(PORT) idle buddy
+
+# Clear all sessions/notifications on the device (auto-detects port, or uses BUDDY_PORT).
+clear:
+	$(PY) tools/buddy_signal.py clear
 
 restore:
 	$(PY) -m esptool --port $(PORT) erase-flash

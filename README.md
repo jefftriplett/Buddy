@@ -33,6 +33,7 @@ python3 tools/buddy_signal.py question claude
 python3 tools/buddy_signal.py error pi
 python3 tools/buddy_signal.py ping claude
 python3 tools/buddy_signal.py idle
+python3 tools/buddy_signal.py clear  # drop all sessions, back to idle (or: make clear)
 ```
 
 For agent notifications with project context, prefer `buddy_notify.py`:

@@ -207,8 +207,16 @@ static bool isCodexProvider(const String &text) {
   return hasToken(text, "CODEX") || hasToken(text, "OPENAI") || hasToken(text, "GPT");
 }
 
+static bool isClaudeCodeProvider(const String &text) {
+  return hasToken(text, "CLAUDE-CODE") || hasToken(text, "CLAUDECODE") || hasToken(text, "CLAUDE_CODE");
+}
+
+static bool isHerdrProvider(const String &text) {
+  return hasToken(text, "HERDR") || hasToken(text, " HC") || text.equalsIgnoreCase("hc");
+}
+
 static bool isClaudeProvider(const String &text) {
-  return hasToken(text, "CLAUDE") || hasToken(text, "ANTHROPIC");
+  return !isClaudeCodeProvider(text) && (hasToken(text, "CLAUDE") || hasToken(text, "ANTHROPIC"));
 }
 
 static bool isPiProvider(const String &text) {
@@ -254,6 +262,24 @@ static void parseLabel(const String &label, String &outAgent, String &outProject
 }
 
 static Palette providerPalette(const String &provider) {
+  if (isHerdrProvider(provider)) {
+    return {
+        RGB565(10, 16, 28),
+        RGB565(240, 245, 255),
+        RGB565(94, 234, 212),
+        RGB565(22, 32, 52),
+        RGB565(124, 148, 176),
+    };
+  }
+  if (isClaudeCodeProvider(provider)) {
+    return {
+        RGB565(20, 14, 10),
+        RGB565(248, 243, 236),
+        RGB565(217, 119, 87),
+        RGB565(36, 26, 20),
+        RGB565(180, 140, 120),
+    };
+  }
   if (isCodexProvider(provider)) {
     return {
         RGB565(10, 14, 22),
@@ -535,7 +561,12 @@ static void drawScaledBitmap1(const uint8_t *bitmap, int srcW, int srcH, int x, 
 static void drawBannerProviderLogo(const String &provider, int cx, int cy, const Palette &palette) {
   const int x = cx - BANNER_LOGO_SIZE / 2;
   const int y = cy - BANNER_LOGO_SIZE / 2;
-  if (isCodexProvider(provider)) {
+  if (isHerdrProvider(provider)) {
+    drawBuddyLogo(cx, cy, BANNER_LOGO_SIZE / 2 - 2, palette);
+  } else if (isClaudeCodeProvider(provider)) {
+    drawScaledBitmap1(CLAUDE_BITMAP, CLAUDE_W, CLAUDE_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
+    drawScaledBitmap1(CLAUDE_DETAIL_BITMAP, CLAUDE_DETAIL_W, CLAUDE_DETAIL_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.accent);
+  } else if (isCodexProvider(provider)) {
     drawScaledBitmap1(OPENAI_BITMAP, OPENAI_W, OPENAI_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
   } else if (isClaudeProvider(provider)) {
     drawScaledBitmap1(CLAUDE_BITMAP, CLAUDE_W, CLAUDE_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
@@ -979,7 +1010,7 @@ static void signalState(String newState, String label) {
   screenTitle = nextTitle.length() ? nextTitle : defaultTitleFor(newState, nextProject);
   focusPayload = nextFocusPayload;
 
-  if (isCodexProvider(agent) || isClaudeProvider(agent) || isPiProvider(agent)) {
+  if (isHerdrProvider(agent) || isClaudeCodeProvider(agent) || isCodexProvider(agent) || isClaudeProvider(agent) || isPiProvider(agent)) {
     upsertSession(state, agent, projectFolder, branchName, nextContextId, focusPayload, screenTitle);
     showSession(0);
   } else {
@@ -1164,6 +1195,11 @@ static void handleLine(String input) {
     signalState("ping", label);
   } else if (command == "idle" || command == "ready") {
     signalState("idle", label.length() ? label : "BUDDY");
+  } else if (command == "clear" || command == "reset") {
+    sessionCount = 0;
+    sessionOffset = 0;
+    signalState("idle", "BUDDY");
+    BUDDY_SERIAL.println("buddy: cleared");
   } else {
     BUDDY_SERIAL.printf("buddy: unknown command %s\n", command.c_str());
   }
