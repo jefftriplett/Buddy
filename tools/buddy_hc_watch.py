@@ -91,19 +91,21 @@ SHELL_NAMES = {"bash", "sh", "zsh", "fish", "dash", "tcsh", "csh"}
 
 
 def terminal_label(terminal: dict) -> str:
+    hc_agent = (terminal.get("agent") or "").lower()
+
     # 1. Prefer the explicit --name given at hc run time.
     name = terminal.get("name") or ""
     if name:
         return name
 
-    # 2. Use argv[0] when it is not a bare shell.
+    # 2. Use argv[0] when it is not a bare shell and not just the agent name.
     argv = terminal.get("argv") or []
     if argv:
         cmd = Path(argv[0]).name
-        if cmd not in SHELL_NAMES:
+        if cmd not in SHELL_NAMES and cmd.lower() != hc_agent:
             return cmd
 
-    # 3. Fall back to the cwd basename.
+    # 3. Fall back to the cwd basename (the project folder).
     cwd = terminal.get("cwd") or ""
     if cwd:
         return Path(cwd).name
