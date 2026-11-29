@@ -130,6 +130,13 @@ def trim_state(state: dict[str, Any]) -> None:
         for key in list(active_turn)[:-500]:
             active_turn.pop(key, None)
 
+    files = state.setdefault("files", {})
+    stale = [k for k in list(files) if not Path(k).exists()]
+    for k in stale:
+        files.pop(k, None)
+        for d in ("file_cwd", "file_session_key", "file_title", "active_turn"):
+            state.setdefault(d, {}).pop(k, None)
+
 
 QUESTION_STARTS = (
     "which ",

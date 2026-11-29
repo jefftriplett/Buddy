@@ -353,6 +353,13 @@ def trim_state(state: dict[str, Any]) -> None:
     if len(seen) > 1000:
         del seen[:-1000]
 
+    files = state.setdefault("files", {})
+    stale = [k for k in list(files) if not Path(k.split(":", 1)[-1]).exists()]
+    for k in stale:
+        files.pop(k, None)
+        for d in ("file_cwd", "file_branch", "file_session_key"):
+            state.setdefault(d, {}).pop(k, None)
+
 
 def process_once(state: dict[str, Any], debug: bool) -> int:
     completed = 0

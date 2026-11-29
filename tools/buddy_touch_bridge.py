@@ -603,7 +603,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--port", help="Serial port. Defaults to BUDDY_PORT or auto-detect.")
     parser.add_argument("--baud", type=int, default=buddy_signal.DEFAULT_BAUD)
     parser.add_argument("--context-state", type=Path, default=DEFAULT_CONTEXT_STATE)
-    parser.add_argument("--retry-delay", type=float, default=2.0)
+    parser.add_argument("--retry-delay", type=float, default=30.0)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--test-focus", help="Focus payload, e.g. 'done|codex|Buddy|main', then exit.")
     args = parser.parse_args(argv)
