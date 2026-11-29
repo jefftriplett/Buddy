@@ -562,7 +562,7 @@ static void drawBannerProviderLogo(const String &provider, int cx, int cy, const
   const int x = cx - BANNER_LOGO_SIZE / 2;
   const int y = cy - BANNER_LOGO_SIZE / 2;
   if (isHerdrProvider(provider)) {
-    drawBuddyLogo(cx, cy, BANNER_LOGO_SIZE / 2 - 2, palette);
+    drawScaledBitmap1(HERDR_BITMAP, HERDR_W, HERDR_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.accent);
   } else if (isClaudeCodeProvider(provider)) {
     drawScaledBitmap1(CLAUDE_BITMAP, CLAUDE_W, CLAUDE_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
     drawScaledBitmap1(CLAUDE_DETAIL_BITMAP, CLAUDE_DETAIL_W, CLAUDE_DETAIL_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.accent);
