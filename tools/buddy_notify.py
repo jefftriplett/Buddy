@@ -213,6 +213,9 @@ def send_line(status: str, payload: str, args: argparse.Namespace) -> str:
                 raise RuntimeError(f"BLE bridge send failed: {exc}") from exc
 
     port = buddy_signal.find_port(args.port)
+    if not port:
+        return "no device"
+
     prefer_posix = platform.system() == "Darwin" and port.startswith("/dev/cu.")
     if prefer_posix:
         buddy_signal.send_with_posix(port, args.baud, wire)

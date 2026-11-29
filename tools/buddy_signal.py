@@ -65,7 +65,7 @@ def find_port(explicit: str | None = None) -> str:
         matches = sorted(glob.glob(pattern))
         if matches:
             return matches[0]
-    raise SystemExit("No Buddy serial port found. Set BUDDY_PORT=/dev/your-port.")
+    return ""
 
 
 def send_with_pyserial(port: str, baud: int, payload: bytes, timeout: float) -> bool:
@@ -150,6 +150,9 @@ def main(argv: list[str]) -> int:
                 raise SystemExit(f"BLE bridge send failed: {exc}") from exc
 
     port = find_port(args.port)
+    if not port:
+        return 0
+
     prefer_posix = platform.system() == "Darwin" and port.startswith("/dev/cu.")
     if prefer_posix:
         send_with_posix(port, args.baud, payload)

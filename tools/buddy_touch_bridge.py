@@ -558,13 +558,19 @@ def open_serial(port: str, baud: int) -> int:
 
 def run_bridge(args: argparse.Namespace) -> int:
     buffer = ""
+    waiting_logged = False
     while True:
         try:
             port = buddy_signal.find_port(args.port)
+            if not port:
+                raise OSError("no device found")
             fd = open_serial(port, args.baud)
+            waiting_logged = False
             log(f"listening on {port}")
         except Exception as exc:
-            log(f"waiting for Buddy serial: {exc}")
+            if not waiting_logged:
+                log(f"waiting for Buddy serial: {exc}")
+                waiting_logged = True
             time.sleep(args.retry_delay)
             continue
 
