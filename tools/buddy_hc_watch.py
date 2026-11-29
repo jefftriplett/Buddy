@@ -24,6 +24,9 @@ NOTIFY = ROOT / "tools" / "buddy_notify.py"
 DEFAULT_SOCK = Path.home() / ".local" / "state" / "herdr-core" / "default" / "default.sock"
 DEFAULT_AGENT = "herdr"
 
+# hc agent names that map directly to a Buddy provider.
+KNOWN_PROVIDERS = {"claude-code", "claude", "codex", "openai", "gpt", "pi", "raspberry", "anthropic"}
+
 # Map hc OSC 7501 states to Buddy states.
 STATE_MAP = {
     "working": "busy",
@@ -108,18 +111,26 @@ def terminal_label(terminal: dict) -> str:
     return ""
 
 
+def provider_for(terminal: dict, fallback: str) -> str:
+    hc_agent = (terminal.get("agent") or "").lower()
+    return hc_agent if hc_agent in KNOWN_PROVIDERS else fallback
+
+
 def notify(buddy_state: str, terminal: dict, agent: str, debug: bool) -> None:
     cwd = terminal.get("cwd") or str(Path.home())
     label = terminal_label(terminal)
     title = label or terminal.get("address", "")
+    provider = provider_for(terminal, agent)
+    session_key = terminal.get("address", "")
 
     command = [
         sys.executable,
         str(NOTIFY),
         buddy_state,
-        "--agent", agent,
+        "--agent", provider,
         "--cwd", cwd,
         "--source", "hc-watch",
+        "--session-key", session_key,
         "--quiet",
     ]
     if title:
