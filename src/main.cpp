@@ -264,11 +264,11 @@ static void parseLabel(const String &label, String &outAgent, String &outProject
 static Palette providerPalette(const String &provider) {
   if (isHerdrProvider(provider)) {
     return {
-        RGB565(10, 16, 28),
-        RGB565(240, 245, 255),
-        RGB565(94, 234, 212),
-        RGB565(22, 32, 52),
-        RGB565(124, 148, 176),
+        RGB565(40, 42, 54),    // Dracula background #282a36
+        RGB565(248, 248, 242), // Dracula foreground #f8f8f2
+        RGB565(189, 147, 249), // Dracula accent/purple #bd93f9
+        RGB565(68, 71, 90),    // Dracula selection #44475a
+        RGB565(98, 114, 164),  // Dracula comment #6272a4
     };
   }
   if (isClaudeCodeProvider(provider)) {
@@ -562,7 +562,7 @@ static void drawBannerProviderLogo(const String &provider, int cx, int cy, const
   const int x = cx - BANNER_LOGO_SIZE / 2;
   const int y = cy - BANNER_LOGO_SIZE / 2;
   if (isHerdrProvider(provider)) {
-    drawScaledBitmap1(HERDR_BITMAP, HERDR_W, HERDR_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.accent);
+    drawScaledBitmap1(HERDR_BITMAP, HERDR_W, HERDR_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
   } else if (isClaudeCodeProvider(provider)) {
     drawScaledBitmap1(CLAUDE_BITMAP, CLAUDE_W, CLAUDE_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.bg);
     drawScaledBitmap1(CLAUDE_DETAIL_BITMAP, CLAUDE_DETAIL_W, CLAUDE_DETAIL_H, x, y, BANNER_LOGO_SIZE, BANNER_LOGO_SIZE, palette.accent);

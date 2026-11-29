@@ -84,20 +84,34 @@ def buddy_state_for(terminal: dict) -> str | None:
     return STATE_MAP.get(state)
 
 
+SHELL_NAMES = {"bash", "sh", "zsh", "fish", "dash", "tcsh", "csh"}
+
+
 def terminal_label(terminal: dict) -> str:
+    # 1. Prefer the explicit --name given at hc run time.
     name = terminal.get("name") or ""
     if name:
         return name
+
+    # 2. Use argv[0] when it is not a bare shell.
     argv = terminal.get("argv") or []
     if argv:
-        return Path(argv[0]).name
-    return terminal.get("address", "")
+        cmd = Path(argv[0]).name
+        if cmd not in SHELL_NAMES:
+            return cmd
+
+    # 3. Fall back to the cwd basename.
+    cwd = terminal.get("cwd") or ""
+    if cwd:
+        return Path(cwd).name
+
+    return ""
 
 
 def notify(buddy_state: str, terminal: dict, agent: str, debug: bool) -> None:
     cwd = terminal.get("cwd") or str(Path.home())
     label = terminal_label(terminal)
-    title = f"{label}: {terminal.get('address', '')}" if label else terminal.get("address", "")
+    title = label or terminal.get("address", "")
 
     command = [
         sys.executable,
